@@ -84,7 +84,7 @@ test("compartir una rama: solo esa rama, cifrada, con permisos de edición y de 
     assert.equal(await S(C.p, "aceptarInvitacion", invC, "Carlos"), "lector");
     await llega(C.p, () => window.AscensoLocal.api("GET", "estado").then(e => !!e.mnodes.b1), null, "la rama llega a Carlos");
     const antes = sim.bd.cambiosEspacio.length;
-    await nodo(C.p, "n", { title: "Cambio de Carlos", parent: "a" });
+    await assert.rejects(nodo(C.p, "n", { title: "Cambio de Carlos", parent: "a" }), /solo lectura/, "en el dispositivo ya no se deja");
     await alDia(C.p);
     assert.equal(sim.bd.cambiosEspacio.length, antes, "lo de un lector no se envía");
     const forzado = await C.p.evaluate(async ([url, e]) => {
@@ -139,5 +139,106 @@ test("sin la migración 002 en el servidor, la sincronización sigue igual y com
     assert.equal(await A.p.evaluate(() => window.AscensoSync.compartirDisponible()), false);
     await assert.rejects(S(A.p, "compartir", "mf", null, { titulo: "Física" }), /002_compartir\.sql/);
     assert.deepEqual(A.errores, []);
+  } finally { await nav.close(); await app.cerrar(); await sim.cerrar(); }
+});
+
+test("compartir desde la interfaz: enlace, unirse, permisos, solo lectura y colocar", async () => {
+  const sim = await simuladorSupabase(), app = await servirAppConCuenta(sim), nav = await chromium.launch();
+  try {
+    const A = await persona(nav, app, sim, "ana@ejemplo.com");
+    await apiLocal(A.p, "PUT", "config", { perfil: { nombre: "Ana Torres" } }).catch(() => {});
+    await apiLocal(A.p, "PUT", "mapas/mf", { title: "Física", color: "#2E86AB", notes: "", order: 1 });
+    await apiLocal(A.p, "PUT", "nodos/p0", { map: "mf", parent: null, title: "Ciencias", x: 0, y: 0, notes: "" });
+    await apiLocal(A.p, "PUT", "nodos/r", { map: "mf", parent: "p0", title: "Mecánica", x: 0, y: 0, notes: "Texto de la rama" });
+    await apiLocal(A.p, "PUT", "nodos/a", { map: "mf", parent: "r", title: "Cinemática", x: 0, y: 0, notes: "" });
+    await A.p.reload(); await paginaLista(A.p); await alDia(A.p);
+    const abrirNodo = async (p, mapa, id) => { await p.evaluate(([m, n]) => { showBoards(); setMap(m); irANodo(n); }, [mapa, id]); await p.waitForTimeout(300); };
+
+    // ---- Ana comparte «Mecánica» desde la libreta y crea un enlace para editar
+    await abrirNodo(A.p, "mf", "r");
+    await A.p.click("[data-mcompartir]");
+    const hoja = A.p.locator("#compartirdlg");
+    await hoja.locator(".cmp-col").waitFor();
+    assert.match(await hoja.locator(".cmp-col").innerText(), /Invita con un enlace/);
+    await hoja.locator("#cmp-rol").selectOption("editor");
+    await hoja.locator('[data-col="invitar"]').click();
+    const enlace = await hoja.locator(".cmp-enlace input").inputValue({ timeout: 15000 });
+    assert.match(enlace, /#unirse=/);
+    await hoja.locator("#cmp-miembros li").first().waitFor();
+    assert.match(await hoja.locator("#cmp-miembros").innerText(), /\(tú\)/);
+    assert.match(await hoja.locator("#cmp-enlaces").innerText(), /Puede editar/);
+    // Y otro de solo lectura, de un solo uso
+    await hoja.locator("#cmp-rol").selectOption("lector"); await hoja.locator("#cmp-unuso").check();
+    await hoja.locator('[data-col="invitar"]').click();
+    await esperar(A.p, e => document.querySelector(".cmp-enlace input") && document.querySelector(".cmp-enlace input").value !== e, enlace, { que: "segundo enlace" });
+    const enlaceLector = await hoja.locator(".cmp-enlace input").inputValue();
+    await hoja.locator(".dlg-x").click();
+    await A.p.locator(".mv-rama").waitFor();
+    assert.match(await A.p.locator(".mv-rama").innerText(), /Compartida/);
+
+    // ---- Bea abre el enlace: invitación, se une y se abre la rama como un mapa
+    const B = await persona(nav, app, sim, "bea@ejemplo.com");
+    await B.p.goto(enlace); await paginaLista(B.p);
+    const inv = B.p.locator("#invitaciondlg");
+    await inv.locator(".cmp-inv-t").waitFor({ timeout: 15000 });
+    assert.match(await inv.locator(".cmp-inv-t").innerText(), /te invita a «Mecánica»/);
+    assert.ok(!B.p.url().includes("unirse"), "el enlace se quita de la barra de direcciones");
+    await inv.locator('[data-inv="si"]').click();
+    await esperar(B.p, () => !document.querySelector("#invitaciondlg[open]") && typeof curMapId === "function" && curMapId() === "mf", null, { limite: 20000, que: "se abre la rama" });
+    assert.match(await B.p.locator(".mv-rama").innerText(), /Puede editar/);
+    assert.ok(await B.p.locator('.mv.cerrado').count(), "fuera de la rama (primer nivel) no se añaden nodos");
+    assert.ok(await B.p.locator('[data-mrama]').count());
+    // Desde el ⋯ del mapa: salir (no eliminar)
+    await B.p.click('[data-menu="map"]');
+    assert.equal(await B.p.locator(".bmenu [data-delmap]").count(), 0);
+    assert.equal(await B.p.locator(".bmenu [data-mrama]").count(), 1);
+    await B.p.keyboard.press("Escape");
+
+    // ---- Carlos, solo lectura
+    const C = await persona(nav, app, sim, "carlos@ejemplo.com");
+    await C.p.goto(enlaceLector); await paginaLista(C.p);
+    await C.p.locator("#invitaciondlg .cmp-inv-t").waitFor({ timeout: 15000 });
+    assert.match(await C.p.locator("#invitaciondlg .cmp-que").innerText(), /Solo lectura/);
+    await C.p.locator('#invitaciondlg [data-inv="si"]').click();
+    await esperar(C.p, () => typeof curMapId === "function" && curMapId() === "mf" && !!state.mnodes.a, null, { limite: 20000, que: "Carlos ve la rama" });
+    await abrirNodo(C.p, "mf", "a");
+    assert.ok(await C.p.locator(".mv.cerrado").count(), "sin herramientas para crear");
+    assert.equal(await C.p.locator(".mn-lectura").innerText(), "Solo lectura");
+    assert.ok(await C.p.locator("#mn-title").evaluate(i => i.readOnly));
+    assert.equal(await C.p.locator("#mn-text").count(), 0, "la libreta no se puede escribir");
+    // Aunque se fuerce un cambio en la página, no se guarda: se deshace y avisa
+    await C.p.evaluate(() => { state.mnodes.a.title = "Forzado"; save(); });
+    await esperar(C.p, () => state.mnodes.a && state.mnodes.a.title === "Cinemática", null, { limite: 8000, que: "el cambio se deshace" });
+    assert.equal((await apiLocal(C.p, "GET", "estado")).mnodes.a.title, "Cinemática");
+
+    // ---- Bea coloca la rama dentro de un mapa suyo
+    await apiLocal(B.p, "PUT", "mapas/mb", { title: "Mi mapa", color: "#7A5C99", notes: "", order: 1 });
+    await apiLocal(B.p, "PUT", "nodos/mio", { map: "mb", parent: null, title: "Lo mío", x: 0, y: 0, notes: "" });
+    await B.p.evaluate(() => recargarYa());
+    await B.p.click(".mv-rama");
+    const hB = B.p.locator("#compartirdlg");
+    await hB.locator('[data-col="colocar"]').click();
+    await hB.locator("#cmp-col-mapa").selectOption("mb");
+    await hB.locator("#cmp-col-padre").selectOption("mio");
+    await hB.locator('[data-col="hecho-colocar"]').click();
+    await esperar(B.p, () => curMapId() === "mb" && mapLevel === "mio" && state.mnodes.r && state.mnodes.r.parent === "mio", null, { que: "la rama aparece dentro de «Lo mío»" });
+    assert.ok(!(await B.p.evaluate(() => !!state.maps.mf)), "el mapa de la rama ya no se ve aparte");
+    // Bea crea dentro (desde su mapa) y le llega a Ana
+    await B.p.evaluate(() => { state.mnodes.b9 = { map: "mb", parent: "r", title: "Hecho en mi mapa", color: "", x: 0, y: 0, notes: "", mode: "", created: "" }; save(); });
+    await llega(A.p, () => window.AscensoLocal.api("GET", "estado").then(e => e.mnodes.b9 && e.mnodes.b9.map === "mf"), null, "lo de Bea llega a Ana");
+
+    // ---- Ana ve a los miembros, cambia el permiso de Bea y la quita
+    await abrirNodo(A.p, "mf", "r");
+    await A.p.click(".mv-rama");
+    const hA = A.p.locator("#compartirdlg");
+    await hA.locator('#cmp-miembros select').first().waitFor({ timeout: 15000 });
+    assert.match(await hA.locator("#cmp-miembros").innerText(), /bea[\s\S]*carlos/i);
+    await hA.locator('#cmp-miembros li', { hasText: /bea/i }).locator("select").selectOption("lector");
+    await esperar(A.p, () => /Permiso cambiado/.test(document.getElementById("cmp-col-estado").textContent), null, { que: "permiso cambiado" });
+    assert.equal(sim.bd.miembros.find(m => sim.bd.usuarios.get(m.user_id).email === "bea@ejemplo.com").rol, "lector");
+    const quitar = hA.locator('#cmp-miembros li', { hasText: /bea/i }).locator("[data-col-quitar]");
+    await quitar.click(); await quitar.click();
+    await esperar(A.p, () => !/bea/i.test(document.getElementById("cmp-miembros").textContent), null, { que: "Bea ya no está" });
+    for (const x of [A, B, C]) assert.deepEqual(x.errores, []);
   } finally { await nav.close(); await app.cerrar(); await sim.cerrar(); }
 });

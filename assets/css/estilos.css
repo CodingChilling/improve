@@ -9172,3 +9172,190 @@ html.bloqueada body > :not(#bloqueo) {
 .cmp-estado:empty {
   display: none;
 }
+
+/* ---------- Colaborar en una rama ---------- */
+.cmp-col h5 {
+  margin: 14px 0 6px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+.cmp-invitar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 6px;
+}
+.cmp-invitar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.86rem;
+}
+.cmp-invitar select,
+.cmp-lista select {
+  font: inherit;
+  font-size: 0.86rem;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+}
+.cmp-invitar .cmp-btn {
+  flex-basis: 100%;
+}
+.cmp-check input {
+  margin: 0;
+}
+.cmp-lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cmp-lista li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.88rem;
+}
+.cmp-lista li:first-child {
+  border-top: 0;
+}
+.cmp-ini {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--acc, #2e86ab);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.cmp-quien {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-quien small,
+.cmp-rol {
+  color: var(--muted);
+}
+.cmp-cargando {
+  color: var(--muted);
+}
+.cmp-quitar {
+  flex: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.cmp-col .cmp-btn.danger {
+  margin-top: 12px;
+  color: #b3261e;
+}
+.cmp-enlace {
+  margin: 10px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cmp-enlace input {
+  flex: 1 1 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+}
+.cmp-enlace .cmp-nota {
+  flex-basis: 100%;
+  margin: 0;
+}
+.cmp-peque {
+  font-size: 0.8rem;
+}
+.cmp-acciones {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.cmp-inv-t {
+  margin: 4px 0 6px;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+/* Píldora «Compartida» en la cabecera del mapa */
+.mv-rama {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 7px;
+  border: 1px solid color-mix(in srgb, var(--acc) 45%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--acc) 10%, transparent);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mv-rama svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.mv-rama svg circle {
+  fill: currentColor;
+  stroke: none;
+}
+.mv-rama.lectura {
+  border-style: dashed;
+}
+/* En una rama de solo lectura (o fuera de la rama, en su mapa) no se añaden nodos ni áreas */
+.mv.cerrado .mv-tools [data-mtool="new"],
+.mv.cerrado .mv-tools [data-mtool="area"] {
+  display: none;
+}
+.mn-lectura {
+  flex: none;
+  align-self: center;
+  font-size: 0.76rem;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+@media (max-width: 699px) {
+  .mv-rama span {
+    display: none;
+  }
+  .mv-rama {
+    padding: 4px 6px;
+  }
+}
+.cmp-lista + .cmp-btn,
+.cmp-lista + div + .cmp-btn {
+  margin-top: 12px;
+}
+.cmp-enlace {
+  margin-bottom: 4px;
+}

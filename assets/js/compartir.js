@@ -235,13 +235,17 @@ footer{margin-top:40px;text-align:center}
   let hoja=null, actual=null;
   function abrir(mid,raiz){
     if(!state.maps[mid]) return;
-    actual={mid, raiz:raiz&&state.mnodes[raiz]?raiz:null};
+    actual={mid, raiz:raiz&&state.mnodes[raiz]?raiz:null}; col={};
     if(!hoja){
       hoja=document.createElement("dialog"); hoja.className="tdlg cmp"; hoja.id="compartirdlg"; hoja.setAttribute("aria-label","Compartir");
       document.body.appendChild(hoja);
       hoja.addEventListener("click",alClic);
       hoja.addEventListener("mousedown",e=>{ hoja._fondo=e.target===hoja; });
-      hoja.addEventListener("close",()=>{ actual=null; hoja.innerHTML=""; });
+      hoja.addEventListener("close",()=>{ actual=null; col={}; hoja.innerHTML=""; });
+      hoja.addEventListener("change",async e=>{
+        const s=e.target.closest("[data-col-rol]"), r=actual&&ramaActual(); if(!s||!r) return;
+        try{ await Sync().cambiarRol(r.id,s.dataset.colRol,s.value); estadoCol("Permiso cambiado."); }catch(err){ estadoCol(err.message||"No se pudo."); }
+      });
     }
     pintar(); if(!hoja.open) hoja.showModal();
     hoja.querySelector("[data-cmp-copia]").focus();
@@ -260,11 +264,160 @@ footer{margin-top:40px;text-align:center}
         </section>
         <div id="cmp-colaborar"></div>
       </div>`;
-    document.dispatchEvent(new CustomEvent("ascenso:compartir-hoja",{detail:{...actual, sitio:hoja.querySelector("#cmp-colaborar")}}));
+    pintarColaborar();
+  }
+
+  // ---------------------------------------------------------------- Colaborar (con cuenta)
+  // Una rama (o un mapa entero) compartida con otras cuentas de Ascenso, por enlace de invitación, para leer o editar
+  const Sync=()=>window.AscensoSync&&window.AscensoSync.disponible?window.AscensoSync:null;
+  const ROL={dueno:"La compartes tú",editor:"Puede editar",lector:"Solo lectura"};
+  const miNombre=()=>{ const n=(state.perfil&&state.perfil.nombre)||""; if(n) return n.slice(0,60);
+    const e=(Sync()&&Sync().informe().email)||""; return e.split("@")[0].slice(0,60); };
+  let col={};                       // estado de este bloque mientras la hoja está abierta
+  // La rama de lo que se va a compartir: si está dentro de una, esa; si se comparte el mapa entero, la del mapa
+  function ramaActual(){
+    const {mid,raiz}=actual;
+    return raiz?ramaDeNodo(raiz):ramaDelMapa(mid);
+  }
+  // Ramas mías que quedarían dentro de lo que se quiere compartir (no se pueden anidar)
+  function ramasDentro(){
+    const {mid,raiz}=actual, ids=new Set(rama(mid,raiz).ids);
+    return ramas.filter(r=>r.propio&&(r.raiz.tipo==="nodo"?ids.has(r.raiz.nodo):!raiz&&r.raiz.mapa===mid));
+  }
+  const fechaCorta=f=>{ try{ return new Date(f).toLocaleDateString("es-ES",{day:"numeric",month:"short"}); }catch(e){ return ""; } };
+  function pintarColaborar(){
+    const sitio=hoja.querySelector("#cmp-colaborar"); if(!sitio) return;
+    const S=Sync();
+    if(!S){ sitio.innerHTML=""; return; }                 // versión clásica: solo la copia
+    let h=`<section class="cmp-bloque cmp-col"><h4>Colaborar</h4>`;
+    const r=ramaActual();
+    if(!S.conCuenta()){
+      h+=`<p class="cmp-nota">Para trabajar a la vez con otras personas de Ascenso (para leer o para editar) hace falta una cuenta: es la que guarda y cifra lo compartido.</p>
+        <button type="button" class="add alt cmp-btn" data-col="cuenta">Ir a la cuenta</button>`;
+    } else if(S.compartirDisponible()===false){
+      h+=`<p class="cmp-nota">El servidor de la cuenta aún no admite compartir. Hay que ejecutar <code>supabase/migraciones/002_compartir.sql</code> en el proyecto de Supabase (una vez).</p>`;
+    } else if(r&&r.raiz.tipo==="nodo"&&actual.raiz!==r.raiz.nodo||r&&r.raiz.tipo==="mapa"&&actual.raiz){
+      const t=r.raiz.tipo==="nodo"&&state.mnodes[r.raiz.nodo]?state.mnodes[r.raiz.nodo].title:r.titulo;
+      h+=`<p class="cmp-nota">Esto ya está dentro de «${esc(t)}», que está compartida (${esc(ROL[r.rol]||"").toLowerCase()}).</p>
+        <button type="button" class="add alt cmp-btn" data-col="ir-rama">Ver «${esc(t)}»</button>`;
+    } else if(!r){
+      const dentro=ramasDentro();
+      if(dentro.length) h+=`<p class="cmp-nota">Dentro ya hay una rama compartida («${esc(dentro[0].titulo)}»). Para compartir todo junto, deja antes de compartir esa.</p>`;
+      else h+=`<p class="cmp-nota">Invita con un enlace a otras personas de Ascenso: lo verán como un mapa suyo${actual.raiz?", solo con esta rama,":""} y, si les dejas, lo editarán contigo a la vez. Todo va cifrado: el servidor no puede leerlo.</p>
+        ${formInvitar()}`;
+    } else if(r.propio){
+      h+=`<p class="cmp-nota">Compartida. Quien tenga un enlace puede unirse con el permiso que elijas.</p>
+        ${formInvitar()}
+        <h5>Quién está</h5><ul class="cmp-lista" id="cmp-miembros"><li class="cmp-cargando">Cargando…</li></ul>
+        <div id="cmp-enlaces"></div>
+        <button type="button" class="add alt cmp-btn danger" data-col="dejar">Dejar de compartir</button>
+        <p class="cmp-nota cmp-peque">Al dejar de compartir o quitar a alguien, deja de recibir lo nuevo y lo compartido se borra de sus dispositivos la próxima vez que se conecten (una copia que haya hecho por su cuenta no se puede borrar).</p>`;
+    } else {
+      const col0=r.colocada, mp=col0&&state.maps[col0.mapa], pn=col0&&col0.padre&&state.mnodes[col0.padre];
+      h+=`<p class="cmp-nota">${r.de?esc(r.de)+" te la ha compartido":"Te la han compartido"} · <b>${esc(ROL[r.rol]||"")}</b>.${r.rol==="lector"?" Puedes leerla y colocarla donde quieras, pero no cambiarla.":" Puedes cambiar todo lo que hay dentro, salvo mover o borrar la raíz."}</p>
+        <h5>Quién está</h5><ul class="cmp-lista" id="cmp-miembros"><li class="cmp-cargando">Cargando…</li></ul>
+        ${r.raiz.tipo==="nodo"?(col0?`<p class="cmp-nota">Está colocada dentro de «${esc(mp?mp.title:"")}»${pn?" › «"+esc(pn.title)+"»":""}.</p><button type="button" class="add alt cmp-btn" data-col="descolocar">Volver a su propio mapa</button>`
+          :`<button type="button" class="add alt cmp-btn" data-col="colocar">Colocar dentro de otro mapa…</button><div id="cmp-colocar"></div>`):""}
+        <button type="button" class="add alt cmp-btn danger" data-col="salir">Salir de la rama</button>`;
+    }
+    h+=`<p class="cmp-estado" id="cmp-col-estado" role="status"></p>`;
+    sitio.innerHTML=h+`</section>`;
+    if(r&&S.conCuenta()) cargarMiembros(r);
+  }
+  const formInvitar=()=>`<div class="cmp-invitar">
+      <label>Permiso <select id="cmp-rol"><option value="editor">Puede editar</option><option value="lector">Solo lectura</option></select></label>
+      <label>Caduca <select id="cmp-dias"><option value="7">en 7 días</option><option value="30">en 30 días</option><option value="">nunca</option></select></label>
+      <label class="cmp-check"><input type="checkbox" id="cmp-unuso"> De un solo uso</label>
+      <button type="button" class="add cmp-btn" data-col="invitar">Crear enlace de invitación</button>
+    </div>${col.enlace?`<div class="cmp-enlace"><input type="text" readonly value="${esc(col.enlace)}" aria-label="Enlace de invitación"><button type="button" class="add cmp-btn" data-col="copiar">Copiar</button>${navigator.share?`<button type="button" class="add alt cmp-btn" data-col="enviar">Enviar…</button>`:""}<p class="cmp-nota cmp-peque">Quien lo tenga puede unirse${col.unUso?" (una sola vez)":""}: compártelo solo con quien quieras. ${col.dias?"Caduca en "+col.dias+" días.":"No caduca: puedes anularlo abajo."}</p></div>`:""}`;
+  async function cargarMiembros(r){
+    const S=Sync(), ul=hoja.querySelector("#cmp-miembros"); if(!ul) return;
+    try{
+      const l=await S.miembros(r.id);
+      if(!hoja.open||!hoja.contains(ul)) return;
+      ul.innerHTML=l.map(m=>`<li><span class="cmp-ini" aria-hidden="true">${esc((m.nombre||"?").trim().charAt(0).toUpperCase()||"?")}</span>
+        <span class="cmp-quien">${esc(m.nombre||"Sin nombre")}${m.yo?" <small>(tú)</small>":""}</span>
+        ${r.propio&&!m.yo&&m.rol!=="dueno"?`<select data-col-rol="${m.id}" aria-label="Permiso de ${esc(m.nombre)}"><option value="editor"${m.rol==="editor"?" selected":""}>Puede editar</option><option value="lector"${m.rol==="lector"?" selected":""}>Solo lectura</option></select>
+          <button type="button" class="cmp-quitar" data-col-quitar="${m.id}" aria-label="Quitar a ${esc(m.nombre)}">Quitar</button>`
+          :`<small class="cmp-rol">${m.rol==="dueno"?"Compartió la rama":esc(ROL[m.rol]||"")}</small>`}</li>`).join("");
+      if(r.propio){
+        const inv=await S.invitaciones(r.id), caja=hoja.querySelector("#cmp-enlaces");
+        if(caja&&hoja.open) caja.innerHTML=inv.length?`<h5>Enlaces activos</h5><ul class="cmp-lista">${inv.map(i=>`<li><span class="cmp-quien">${esc(ROL[i.rol])}<small> · ${i.caduca?"hasta el "+fechaCorta(i.caduca):"sin caducidad"} · ${i.usos_max?i.usos+" de "+i.usos_max+" usos":i.usos+(i.usos===1?" uso":" usos")}</small></span><button type="button" class="cmp-quitar" data-col-anular="${i.id}">Anular</button></li>`).join("")}</ul>`:"";
+      }
+    }catch(e){ if(ul.isConnected) ul.innerHTML=`<li class="cmp-cargando">${esc(e.message||"No se pudo cargar")}</li>`; }
+  }
+  const estadoCol=t=>{ const e=hoja.querySelector("#cmp-col-estado"); if(e) e.textContent=t; };
+  const trasCambio=()=>recargarYa();
+  // Confirmación de dos toques para lo que no se deshace
+  const confirmado=b=>{ if(b.dataset.armado) return true; b.dataset.armado="1"; const t=b.textContent; b.textContent="Pulsa otra vez para confirmar"; setTimeout(()=>{ if(b.isConnected){ delete b.dataset.armado; b.textContent=t; } },4000); return false; };
+  async function accionColaborar(b,e){
+    const S=Sync(), r=ramaActual(), que=b.dataset.col;
+    if(que==="cuenta"){ hoja.close(); if(window.AscensoCuenta&&AscensoCuenta.abrir) AscensoCuenta.abrir(); return; }
+    if(que==="ir-rama"){ abrir(r.raiz.tipo==="nodo"?state.mnodes[r.raiz.nodo].map:r.raiz.mapa,r.raiz.tipo==="nodo"?r.raiz.nodo:null); return; }
+    if(que==="copiar"){ const i=hoja.querySelector(".cmp-enlace input"); i.select(); try{ await navigator.clipboard.writeText(i.value); estadoCol("Enlace copiado."); }catch(err){ document.execCommand&&document.execCommand("copy"); estadoCol("Enlace copiado."); } return; }
+    if(que==="enviar"){ try{ await navigator.share({title:"Invitación a Ascenso",url:col.enlace}); }catch(err){} return; }
+    b.disabled=true;
+    try{
+      if(que==="invitar"){
+        const rol=hoja.querySelector("#cmp-rol").value, dias=Number(hoja.querySelector("#cmp-dias").value)||null, unUso=hoja.querySelector("#cmp-unuso").checked;
+        let id=r&&r.propio?r.id:null;
+        if(!id){
+          estadoCol("Compartiendo…");
+          flushSave();
+          const {mid,raiz}=actual, t=raiz?state.mnodes[raiz]:state.maps[mid];
+          id=await S.compartir(mid,raiz,{titulo:t.title,color:(raiz&&state.mnodes[raiz].color)||state.maps[mid].color,nombre:miNombre()});
+          await trasCambio();
+        }
+        estadoCol("Creando el enlace…");
+        col={enlace:await S.crearInvitacion(id,rol,{dias,unUso}),dias,unUso};
+        pintar(); estadoCol(""); return;
+      }
+      if(que==="dejar"){ if(!confirmado(b)){ b.disabled=false; return; } await S.dejarDeCompartir(r.id); col={}; await trasCambio(); pintar(); estadoCol("Ya no está compartida."); return; }
+      if(que==="salir"){ if(!confirmado(b)){ b.disabled=false; return; } await S.salirDeRama(r.id); await trasCambio(); hoja.close(); if(typeof setBoard==="function"&&!state.maps[curMapId()]) setBoard("home"); return; }
+      if(que==="colocar"){ pintarColocar(r); return; }
+      if(que==="hecho-colocar"){
+        const mapa=hoja.querySelector("#cmp-col-mapa").value, padre=hoja.querySelector("#cmp-col-padre").value||null;
+        await AscensoLocal.api("PUT","montajes/"+r.id,{mapa,padre,x:null,y:null});
+        await trasCambio(); hoja.close();
+        showBoards(); setMap(mapa); if(padre){ goLevel(padre); renderBoards(); }
+        mvToast("Colocada dentro de «"+state.maps[mapa].title+"»",false); return;
+      }
+      if(que==="descolocar"){
+        await AscensoLocal.api("PUT","montajes/"+r.id,{mapa:null,padre:null,x:null,y:null});
+        await trasCambio(); hoja.close(); showBoards(); setMap(r.raiz.mapa); return;
+      }
+    }catch(err){ estadoCol(err.message||"No se pudo."); }
+    finally{ if(b.isConnected) b.disabled=false; }
+  }
+  // Elegir dónde colocar una rama recibida: un mapa mío y, si se quiere, un nodo dentro del que ponerla
+  function pintarColocar(r){
+    const caja=hoja.querySelector("#cmp-colocar"); if(!caja) return;
+    const propios=Object.entries(state.maps).filter(([id])=>!ramaDelMapa(id)).sort((a,b)=>a[1].title.localeCompare(b[1].title,"es"));
+    if(!propios.length){ caja.innerHTML=`<p class="cmp-nota">Aún no tienes ningún mapa propio donde colocarla.</p>`; return; }
+    caja.innerHTML=`<div class="cmp-invitar"><label>Mapa <select id="cmp-col-mapa">${propios.map(([id,m])=>`<option value="${id}">${esc(m.title)}</option>`).join("")}</select></label>
+      <label>Dentro de <select id="cmp-col-padre"></select></label>
+      <button type="button" class="add cmp-btn" data-col="hecho-colocar">Colocar aquí</button></div>`;
+    const sm=caja.querySelector("#cmp-col-mapa"), sp=caja.querySelector("#cmp-col-padre");
+    const nodos=()=>{ const mid=sm.value;
+      sp.innerHTML=`<option value="">Arriba del todo</option>`+Object.entries(state.mnodes).filter(([id,n])=>n.map===mid&&!ramaDeNodo(id))
+        .map(([id,n])=>[id,rutaNodo(n).split(" › ").slice(1).join(" › ")]).sort((a,b)=>a[1].localeCompare(b[1],"es"))
+        .map(([id,t])=>`<option value="${id}">${esc(t)}</option>`).join(""); };
+    sm.addEventListener("change",nodos); nodos();
+  }
+  async function accionMiembro(e){
+    const S=Sync(), r=ramaActual(); if(!r||!r.propio) return false;
+    const q=e.target.closest("[data-col-quitar]"), a=e.target.closest("[data-col-anular]");
+    try{
+      if(q){ if(!confirmado(q)) return true; q.disabled=true; await S.quitarMiembro(r.id,q.dataset.colQuitar); cargarMiembros(r); return true; }
+      if(a){ a.disabled=true; await S.anularInvitacion(a.dataset.colAnular); cargarMiembros(r); return true; }
+    }catch(err){ estadoCol(err.message||"No se pudo."); }
+    return !!(q||a);
   }
   async function alClic(e){
     if(e.target===hoja){ if(hoja._fondo) hoja.close(); return; }
     if(e.target.closest(".dlg-x")){ hoja.close(); return; }
+    const bc=e.target.closest("[data-col]"); if(bc){ accionColaborar(bc,e); return; }
+    if(await accionMiembro(e)) return;
     const b=e.target.closest("[data-cmp-copia]");
     if(b&&actual){
       const est=hoja.querySelector("#cmp-estado"), {mid,raiz}=actual;
@@ -276,5 +429,86 @@ footer{margin-top:40px;text-align:center}
       finally{ if(b.isConnected) b.disabled=false; }
     }
   }
+  // ---------------------------------------------------------------- abrir un enlace de invitación
+  // «…/ascenso.html#unirse=<rama>.<secreto>.<clave>»: se lee al abrir la página y se quita de la barra de direcciones
+  // (no queda en el historial ni en ningún almacenamiento; solo en memoria mientras se decide)
+  let invitacion=null, dlgInv=null;
+  function leerInvitacion(){
+    const S=Sync(); if(!S) return;
+    const inv=S.leerEnlace(location.hash); if(!inv) return;
+    invitacion=inv;
+    try{ history.replaceState(null,"",location.pathname+location.search); }catch(e){}
+    // Se espera a que la cuenta esté cargada (o se sepa que no hay)
+    let hecho=false; const seguir=()=>{ if(hecho) return; hecho=true; mostrarInvitacion(); };
+    document.addEventListener("ascenso:sync",()=>setTimeout(seguir,50),{once:true}); setTimeout(seguir,1500);
+  }
+  function hojaInvitacion(){
+    if(!dlgInv){
+      dlgInv=document.createElement("dialog"); dlgInv.className="tdlg cmp"; dlgInv.id="invitaciondlg"; dlgInv.setAttribute("aria-label","Invitación");
+      document.body.appendChild(dlgInv);
+      dlgInv.addEventListener("click",alClicInvitacion);
+    }
+    if(!dlgInv.open) dlgInv.showModal();
+    return dlgInv;
+  }
+  const cabInv=`<div class="dlg-head"><p class="cacc-t">Invitación a una rama</p><button type="button" class="dlg-x" aria-label="Cerrar">×</button></div>`;
+  async function mostrarInvitacion(){
+    const S=Sync(); if(!S||!invitacion) return;
+    const d=hojaInvitacion();
+    if(!S.conCuenta()){
+      d.innerHTML=cabInv+`<div class="cmp-cuerpo"><p class="cmp-nota">Te han invitado a colaborar en una rama de un mapa de Ascenso. Para unirte hace falta una cuenta: entra en la tuya y la invitación seguirá aquí.</p>
+        <p class="cmp-nota cmp-peque">Si creas una cuenta nueva, después de confirmarla por email vuelve a abrir el enlace.</p>
+        <div class="cmp-acciones"><button type="button" class="add cmp-btn" data-inv="cuenta">Entrar en mi cuenta</button><button type="button" class="add alt cmp-btn" data-inv="no">Ahora no</button></div></div>`;
+      return;
+    }
+    d.innerHTML=cabInv+`<div class="cmp-cuerpo"><p class="cmp-nota">Comprobando la invitación…</p></div>`;
+    try{
+      const v=await S.verInvitacion(invitacion);
+      d.innerHTML=cabInv+`<div class="cmp-cuerpo">
+        <p class="cmp-inv-t">${v.de?esc(v.de)+" te invita a":"Te invitan a"} «${esc(v.titulo||"una rama")}»</p>
+        <p class="cmp-que">${v.rol==="editor"?"Puede editar: podrás cambiar todo lo que hay dentro, a la vez que los demás.":"Solo lectura: podrás leerla, pero no cambiarla."}</p>
+        <p class="cmp-nota">La verás como un mapa tuyo${v.raiz&&v.raiz.tipo==="nodo"?" (solo esta rama, nada de lo que la rodea)":""} y podrás colocarla dentro de otro mapa. Quienes estén dentro verán tu nombre: <b>${esc(miNombre()||"sin nombre")}</b>.</p>
+        <div class="cmp-acciones"><button type="button" class="add cmp-btn" data-inv="si">Unirme</button><button type="button" class="add alt cmp-btn" data-inv="no">Ahora no</button></div>
+        <p class="cmp-estado" id="cmp-inv-estado" role="status"></p></div>`;
+      d._vista=v;
+    }catch(e){
+      d.innerHTML=cabInv+`<div class="cmp-cuerpo"><p class="cmp-nota">${esc(e.message||"No se pudo abrir la invitación.")}</p><div class="cmp-acciones"><button type="button" class="add alt cmp-btn" data-inv="no">Cerrar</button></div></div>`;
+      invitacion=null;
+    }
+  }
+  async function alClicInvitacion(e){
+    const d=dlgInv;
+    if(e.target===d||e.target.closest(".dlg-x")){ d.close(); return; }
+    const b=e.target.closest("[data-inv]"); if(!b) return;
+    if(b.dataset.inv==="no"){ invitacion=null; d.close(); return; }
+    if(b.dataset.inv==="cuenta"){
+      d.close(); if(window.AscensoCuenta&&AscensoCuenta.abrir) AscensoCuenta.abrir();
+      // Al entrar en la cuenta (en esta misma página), la invitación vuelve a aparecer
+      const alEntrar=()=>{ const S=Sync(); if(invitacion&&S&&S.conCuenta()&&S.informe().estado!=="sin-cuenta"){ document.removeEventListener("ascenso:sync",alEntrar); setTimeout(mostrarInvitacion,800); } };
+      document.addEventListener("ascenso:sync",alEntrar);
+      return;
+    }
+    if(b.dataset.inv==="si"){
+      const S=Sync(), est=d.querySelector("#cmp-inv-estado"), v=d._vista, inv=invitacion;
+      b.disabled=true; est.textContent="Uniéndote…";
+      try{
+        await S.aceptarInvitacion(inv,miNombre());
+        invitacion=null;
+        est.textContent="Descargando la rama…";
+        // Llega con la sincronización: se espera un poco a que esté y se abre
+        const raiz=v.raiz||{};
+        for(let i=0;i<40;i++){
+          await recargarYa();
+          if(state.maps[raiz.mapa]&&(raiz.tipo!=="nodo"||state.mnodes[raiz.nodo])) break;
+          await new Promise(r=>setTimeout(r,250));
+        }
+        d.close();
+        if(state.maps[raiz.mapa]){ showBoards(); setMap(raiz.mapa); mvToast("Te has unido a «"+(v.titulo||state.maps[raiz.mapa].title)+"»",false); }
+      }catch(err){ est.textContent=err.message||"No se pudo."; b.disabled=false; }
+    }
+  }
+  leerInvitacion();
+  window.addEventListener("hashchange",leerInvitacion);
+
   return {abrir, html, enviarCopia, rama, nombreArchivo, hoja:()=>hoja};
 })();

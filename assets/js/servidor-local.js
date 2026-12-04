@@ -172,6 +172,9 @@ window.AscensoLocal=(()=>{
       const prev=mem[c.tabla].get(c.id), e=c.borrado?(prev&&prev.espacio||null):espacioPara(c.tabla,c.id,prev);
       if(c.borrado){ if(!prev||prev.borrado) continue; }
       else if(prev&&!prev.borrado&&(prev.espacio||null)===e&&JSON.stringify(prev.valores)===JSON.stringify(c.valores)&&!op.blobs.has(c.id)) continue;
+      // En una rama de solo lectura no se cambia nada (el servidor tampoco lo aceptaría)
+      const lectura=x=>ajeno(x)&&espacios.get(x).rol==="lector"&&c.tabla!=="adjuntos";
+      if(lectura(e)||lectura(prev&&prev.espacio)) throw new ErrorDatos("esta rama compartida es de solo lectura");
       regs.push({tabla:c.tabla,id:c.id,actualizado:ahora(prev&&prev.actualizado),borrado:c.borrado,valores:c.valores,dispositivo,espacio:e});
     }
     // Lo que entra en una rama o sale de ella sin haber cambiado (al compartir, al mover un nodo con todo lo suyo…)
@@ -299,7 +302,7 @@ window.AscensoLocal=(()=>{
       att:adjuntos,vacia,version:VERSION_APP};
     // Solo con ramas compartidas (la versión clásica no las tiene)
     if(espacios.size) out.espacios=[...espacios.values()].map(e=>{ const m=pr.montajes.get(e.id);
-      return {id:e.id,rol:e.rol,propio:!!e.propio,raiz:{...e.raiz},titulo:e.titulo||"",colocada:m&&m.colocada?{mapa:m.mapa,padre:m.padre||null}:null}; });
+      return {id:e.id,rol:e.rol,propio:!!e.propio,raiz:{...e.raiz},titulo:e.titulo||"",de:e.de||"",colocada:m&&m.colocada?{mapa:m.mapa,padre:m.padre||null}:null}; });
     return out;
   }
 
@@ -626,6 +629,9 @@ window.AscensoLocal=(()=>{
       const fila=op.leer("nodos",padre);
       if(!fila||fila.map!==mapa||padre===nid) mal("el nodo padre no es de este mapa");
     } else padre=null;
+    // De una rama de otra persona no se saca nada (solo quien la compartió puede hacerlo)
+    const suya=anterior&&espacioDeRegistro("nodos",nid);
+    if(ajeno(suya)&&!raiz&&(!padre||espacioDeRegistro("nodos",padre)!==suya)) mal("no se puede sacar un nodo de una rama compartida");
     const titulo=cortar(texto(d.title).trim(),120);
     if(!titulo) mal("el nodo necesita un título");
     const color=texto(d.color);

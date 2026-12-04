@@ -273,6 +273,26 @@ const DOW = ["L","M","X","J","V","S","D"];
 const DEFAULT_PLAN = ["climb","strength","climb","climb","rest","strength","climb"];
 
 let state = cleanState({});
+// ---- Ramas compartidas (con cuenta): las da el servidor local en «espacios», fuera de «state» ----
+// [{id, rol: dueno|editor|lector, propio, raiz:{tipo: nodo|mapa, mapa, nodo}, titulo, colocada:{mapa,padre}|null}]
+let ramas=[];
+const ponerRamas=r=>{ ramas=Array.isArray(r&&r.espacios)?r.espacios:[]; document.dispatchEvent(new CustomEvent("ascenso:ramas")); };
+// La rama a la que pertenece un nodo: la de su raíz más cercana o, si no, la del mapa entero compartido
+function ramaDeNodo(id){
+  let x=id, g=0;
+  while(x&&state.mnodes[x]&&g++<500){ const r=ramas.find(r=>r.raiz.tipo==="nodo"&&r.raiz.nodo===x); if(r) return r; x=state.mnodes[x].parent; }
+  const n=state.mnodes[id]; return n?ramas.find(r=>r.raiz.tipo==="mapa"&&r.raiz.mapa===n.map)||null:null;
+}
+const ramaDeNivel=(mid,nivel)=>nivel?ramaDeNodo(nivel):ramas.find(r=>r.raiz.tipo==="mapa"&&r.raiz.mapa===mid)||null;
+// El mapa que es una rama: un mapa compartido entero, o el de una rama recibida que no está colocada en otro
+const ramaDelMapa=mid=>ramas.find(r=>r.raiz.mapa===mid&&(r.raiz.tipo==="mapa"||(!r.propio&&!r.colocada)))||null;
+const soloLectura=r=>!!r&&!r.propio&&r.rol==="lector";
+// Lo que se ve en este nivel del mapa no se puede ampliar: una rama de solo lectura, o el primer nivel del mapa de
+// una rama recibida (fuera de la rama no hay nada que compartir)
+function nivelCerrado(mid,nivel){
+  if(soloLectura(ramaDeNivel(mid,nivel))) return true;
+  const r=!nivel&&ramaDelMapa(mid); return !!r&&!r.propio&&r.raiz.tipo==="nodo";
+}
 let sel = new Date(); sel.setHours(0,0,0,0);
 
 
@@ -1731,15 +1751,19 @@ function mapViewHTML(mid,m){
   const crumbs=`<button type="button" class="mv-crumb${mapLevel?"":" cur"}" data-mlevel="">${esc(m.title)}</button>`+
     path.map((nid,i)=>`<span class="mv-sep">/</span><button type="button" class="mv-crumb${i===path.length-1?" cur":""}" data-mlevel="${nid}">${esc(state.mnodes[nid].title)}</button>`).join("");
   const solo = mapLevel && !levelNodes(mid,mapLevel).length;
-  return `<div class="mv" style="--acc:${m.color}">
+  // La de este nivel, la del mapa o la de un nodo de este nivel que es la raíz de una rama
+  const rama=ramaDeNivel(mid,mapLevel)||ramaDelMapa(mid)||ramas.find(r=>{ const n=r.raiz.tipo==="nodo"&&state.mnodes[r.raiz.nodo]; return n&&n.map===mid&&(n.parent||null)===(mapLevel||null); }), recibido=ramaDelMapa(mid)&&!ramaDelMapa(mid).propio;
+  const pildora=rama?`<button type="button" class="mv-rama${soloLectura(rama)?" lectura":""}" data-mrama="${rama.id}" title="Compartida: quién está y qué puede hacer">${ICON_COMPARTIR}<span>${rama.propio?"Compartida":soloLectura(rama)?"Solo lectura":"Puede editar"}</span></button>`:"";
+  return `<div class="mv${nivelCerrado(mid,mapLevel)?" cerrado":""}" style="--acc:${m.color}">
     <div class="mv-head">
       <nav class="mv-crumbs" aria-label="Ruta"><span class="mv-root">Mapas</span><span class="mv-sep">/</span>${crumbs}</nav>
       <span class="bd-sp"></span>
+      ${pildora}
       <span class="mv-acc-l">Acento</span>
       <div class="swatches mv-acc">${M_COLORS.map(c=>`<button type="button" class="sw" data-macc="${c}" aria-pressed="${c===m.color}" style="--c:${c}" aria-label="Color de acento"></button>`).join("")}</div>
       <button type="button" class="bfav" data-mfav="${mid}" aria-pressed="${m.fav}" aria-label="${m.fav?"Quitar de favoritos":"Marcar como favorito"}">★</button>
       <div class="menu-wrap"><button type="button" class="bd-more" data-menu="map" aria-label="Opciones del mapa" aria-expanded="${openMenuKey==="map"}">⋯</button>
-        ${openMenuKey==="map"?`<div class="bmenu" role="menu">${window.AscensoCompartir?`<button type="button" class="bm-item" data-mcompartir="">Compartir el mapa…</button>`:""}<button type="button" class="bm-item" data-mexport>Exportar como imagen (PNG)</button><button type="button" class="bm-item danger" data-delmap>Eliminar mapa</button></div>`:""}</div>
+        ${openMenuKey==="map"?`<div class="bmenu" role="menu">${window.AscensoCompartir?`<button type="button" class="bm-item" data-mcompartir="">Compartir el mapa…</button>`:""}<button type="button" class="bm-item" data-mexport>Exportar como imagen (PNG)</button>${recibido?`<button type="button" class="bm-item danger" data-mrama="${ramaDelMapa(mid).id}">Salir de la rama…</button>`:`<button type="button" class="bm-item danger" data-delmap>Eliminar mapa</button>`}</div>`:""}</div>
       <div class="mv-help-wrap"><button type="button" class="mv-help-btn" data-mhelp aria-label="Comandos y atajos" aria-expanded="${mHelpOpen}" title="Comandos y atajos (?)">?</button>
         ${mHelpOpen?helpHTML():""}</div>
     </div>
@@ -2573,24 +2597,27 @@ function renderMapNoteNow(){
     return;
   }
   const s=noteSubject(); if(!s.o) return;
+  // En una rama de solo lectura la libreta se lee, no se escribe
+  const leer=s.kind==="node"&&soloLectura(ramaDeNodo(s.id));
+  if(leer) mNoteEditing=false;
   const ch=childrenIndex();
   const c = s.kind==="map" ? Object.values(state.mnodes).filter(n=>n.map===s.id).length : descCount(s.id,ch);
   const meta = (c?`${c} ${c===1?"nodo":"nodos"} dentro`:"Sin subnodos") + (s.kind==="node"?` · brillo ${GLOW_NAMES[glowLevel(nodeLoad(s.id,ch))]}`:"");
-  const colors = s.kind==="node" ? `<span class="mn-sp"></span><span>Color</span>
+  const colors = s.kind==="node"&&!leer ? `<span class="mn-sp"></span><span>Color</span>
       <button type="button" class="sw auto" data-ncolor="" aria-pressed="${!s.o.color}" aria-label="Automático: el acento del mapa" title="Automático: el acento del mapa"></button>
       ${M_COLORS.map(cc=>`<button type="button" class="sw" data-ncolor="${cc}" aria-pressed="${cc===s.o.color}" style="--c:${cc}" aria-label="Color del nodo"></button>`).join("")}` : "";
-  const addSub = s.kind==="node" && s.id===mapLevel && !(ch[s.id]||[]).length;
-  NP.rico=s.o.mode==="texto"&&!!window.AscensoTexto;
+  const addSub = s.kind==="node" && s.id===mapLevel && !(ch[s.id]||[]).length && !leer;
+  NP.rico=!leer&&s.o.mode==="texto"&&!!window.AscensoTexto;
   const modo=`<div class="mn-modo" role="radiogroup" aria-label="Modo de la libreta"><button type="button" role="radio" data-nmodo="texto" aria-checked="${NP.rico}" title="Texto con formato y barra de herramientas">Texto</button><button type="button" role="radio" data-nmodo="" aria-checked="${!NP.rico}" title="Markdown">MD</button></div>`;
   box.innerHTML=`<div class="mn-head">
       <input type="text" class="mn-title" id="mn-title" maxlength="${s.kind==="map"?80:120}" aria-label="Título">
       ${s.kind==="node"&&window.AscensoCompartir?`<button type="button" class="mn-acceso mn-compartir" data-mcompartir="${s.id}" title="Compartir este nodo y lo que cuelga de él" aria-label="Compartir">${ICON_COMPARTIR}</button>`:""}
       ${s.kind==="node"?`<button type="button" class="mn-acceso" data-macceso="${s.id}" aria-pressed="${esAcceso(s.id)}" title="${esAcceso(s.id)?"Quitar de los accesos rápidos":"Añadir a los accesos rápidos"}" aria-label="Acceso rápido">${ICON_MARCADOR}</button>`:""}
-      ${modo}
+      ${leer?`<span class="mn-lectura" title="Te la han compartido para leer">Solo lectura</span>`:modo}
       <label class="mn-page" title="Escribe un número para ir a esa página">Página
         <input type="number" id="mn-pg" min="1" value="1" aria-label="Página actual"> de <b id="mn-pgs">1</b></label>
     </div>
-    <div class="mn-meta"><span>${meta}</span><span class="mn-key">${keyName("Ctrl+I")}: índice</span><label class="mn-addimg" title="${keyName("Añadir imágenes (también puedes pegarlas con Ctrl+V")} o arrastrarlas)">+ Imagen<input type="file" id="mn-file" accept="image/*" multiple hidden></label><span class="mn-count" id="mn-count" hidden></span>${colors}</div>
+    <div class="mn-meta"><span>${meta}</span><span class="mn-key">${keyName("Ctrl+I")}: índice</span>${leer?"":`<label class="mn-addimg" title="${keyName("Añadir imágenes (también puedes pegarlas con Ctrl+V")} o arrastrarlas)">+ Imagen<input type="file" id="mn-file" accept="image/*" multiple hidden></label>`}<span class="mn-count" id="mn-count" hidden></span>${colors}</div>
     ${addSub?`<button type="button" class="mn-addsub" data-maddsub>+ Añadir subnodos</button>`:""}
     ${NP.rico?`<div class="rc-cab">${AscensoTexto.barraHTML()}</div>`:""}
     <div class="mn-body" id="mn-body">
@@ -2602,6 +2629,7 @@ function renderMapNoteNow(){
       <div class="mn-index" id="mn-index" hidden></div>
     </div>`;
   document.getElementById("mn-title").value=s.o.title;
+  if(leer) document.getElementById("mn-title").readOnly=true;
   if(NP.rico){
     const ed=document.getElementById("mn-text");
     AscensoTexto.pintar(ed,s.o.notes); NP.srcLen=s.o.notes.length;
@@ -3799,6 +3827,8 @@ bvBody.addEventListener("click",e=>{
     if(alternarAcceso(id)) mvToast(esAcceso(id)?`«${n.title}» añadido a los accesos rápidos`:`«${n.title}» quitado de los accesos rápidos`,false); return; }
   if((el=q("[data-macc]"))){ mRemember(); state.maps[curMapId()].color=el.dataset.macc; boardsChanged(); return; }
   if(q("[data-mexport]")){ openMenuKey=null; renderBoards(); exportMapPNG(); return; }
+  if((el=q("[data-mrama]"))){ const r=ramas.find(r=>r.id===el.dataset.mrama); if(openMenuKey){ openMenuKey=null; renderBoards(); }
+    if(r&&window.AscensoCompartir){ flushSave(); AscensoCompartir.abrir(curMapId(),r.raiz.tipo==="nodo"?r.raiz.nodo:null); } return; }
   if((el=q("[data-mcompartir]"))){ const id=el.dataset.mcompartir||null; if(openMenuKey){ openMenuKey=null; renderBoards(); }
     flushSave(); AscensoCompartir.abrir(curMapId(),id); return; }
   if((el=q("[data-delmap]"))){ armDelete(el,()=>deleteMap(curMapId()),"Pulsa otra vez para eliminar el mapa"); return; }
@@ -4868,6 +4898,8 @@ function saveNow(){ if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; sync
 document.addEventListener("visibilitychange",()=>{ if(document.hidden) saveNow(); });
 window.addEventListener("pagehide",saveNow);
 // Envía a la base de datos solo lo que ha cambiado
+const RECHAZO_RAMA=/rama compartida|solo lectura|sal de (él|ella)/;
+let rechazoRama=null;
 async function sync(){
   if(syncing){ syncAgain=true; return; }
   syncing=true; clearTimeout(retryTimer);
@@ -4910,6 +4942,10 @@ async function sync(){
     if(!errores.length){
       setStatus("Guardado "+DONDE+".");
       document.dispatchEvent(new Event("ascenso:guardado"));
+    } else if(errores.every(e=>RECHAZO_RAMA.test(e.message))){
+      // Lo que no permiten las reglas de una rama compartida no se reintenta: se deshace (se vuelve a leer lo guardado)
+      setStatus("Guardado "+DONDE+".");
+      rechazoRama=errores[0].message;
     } else {
       const e=errores[0];
       const why = e instanceof TypeError ? "el servidor no está en marcha" : e.message;
@@ -4919,6 +4955,11 @@ async function sync(){
   }finally{
     syncing=false;
     if(syncAgain){ syncAgain=false; sync(); }
+    if(rechazoRama){
+      const m=rechazoRama; rechazoRama=null;
+      if(document.getElementById("mv-graph")) mvToast(m.charAt(0).toUpperCase()+m.slice(1),false);
+      refrescarDatos();
+    }
   }
 }
 
@@ -4960,7 +5001,7 @@ async function init(){
         serverMsg="El servidor de Ascenso que está en marcha es de una versión anterior y no puede guardar todo. Cierra Ascenso, espera un minuto y vuelve a abrirlo.";
         throw new Error("servidor antiguo");
       }
-      state=cleanState(remote);
+      state=cleanState(remote); ponerRamas(remote);
       attMeta=remote.att&&typeof remote.att==="object"?remote.att:{};
       synced=snapshot(); online=true;
       // Tableros que solo están en este navegador (creados mientras no se guardaban en la base de datos):
@@ -5016,7 +5057,7 @@ async function refrescarDatos(){
       await api("POST","importar",snapshot()); await AscensoLocal.marcarSemilla();
       remote=await api("GET","estado");
     }
-    state=cleanState(remote);
+    state=cleanState(remote); ponerRamas(remote);
     attMeta=remote.att&&typeof remote.att==="object"?remote.att:{};
     synced=snapshot();
     renderAll(); renderBoards(); renderCal();
@@ -5024,6 +5065,17 @@ async function refrescarDatos(){
   finally{ refrescando=false; }
 }
 document.addEventListener("ascenso:datos-externos",refrescarDatos);
+// Volver a leer todo ya (tras compartir, aceptar o colocar una rama): primero se termina de guardar lo pendiente
+async function recargarYa(){
+  if(!LOCAL||!online) return;
+  flushSave(); saveNow();
+  for(let i=0;i<200&&guardadoEnCurso();i++) await new Promise(r=>setTimeout(r,25));
+  const remote=await api("GET","estado");
+  state=cleanState(remote); ponerRamas(remote);
+  attMeta=remote.att&&typeof remote.att==="object"?remote.att:{};
+  synced=snapshot(); refrescoPendiente=false;
+  renderAll(); renderBoards(); renderCal();
+}
 setInterval(()=>{ if(refrescoPendiente) refrescarDatos(); },1200);
 document.addEventListener("focusout",()=>{ if(refrescoPendiente) setTimeout(refrescarDatos,150); });
 // Versión clásica: aviso al servidor de que la ventana sigue abierta (y otro al volver a verla, tras minimizarla

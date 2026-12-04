@@ -111,6 +111,12 @@ quiera; lo que cree dentro sigue siendo de la rama. Con **«Puede editar»** se 
 salvo mover o borrar su raíz o sacar nodos de ella; con **«Solo lectura»**, nada, y eso lo impone el servidor.
 Quien comparte puede sacar un nodo de la rama (deja de verse para los demás), quitar a alguien (ya no recibe nada
 nuevo; lo que ya tenía en su dispositivo se le borra la próxima vez que se conecte) o dejar de compartir.
+Todo se hace en la hoja «Compartir» › **Colaborar**: elige el permiso, cuándo caduca el enlace (7 días, 30 días o
+nunca) y si es de un solo uso, y envía el enlace. Ahí mismo se ve quién está, se cambia su permiso, se le quita, se
+anulan los enlaces activos o se deja de compartir. Quien abre el enlace ve «Ana te invita a “Mecánica” · Puede
+editar» y, al unirse, se le abre la rama. En la cabecera del mapa, una píldora («Compartida», «Puede editar» o
+«Solo lectura») lleva a esa hoja, donde quien la recibió puede **colocarla dentro de otro mapa** (y volver a su
+propio mapa) o **salir de la rama**.
 Cada rama tiene **su propia clave**, que el servidor nunca ve: viaja en el enlace de invitación, detrás de «#»
 (esa parte de una dirección no se envía a ningún servidor), y cada miembro la guarda cifrada con su propia clave.
 El servidor solo ve quién está en cada rama, con qué permiso, y contenido cifrado.
