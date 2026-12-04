@@ -242,3 +242,77 @@ test("compartir desde la interfaz: enlace, unirse, permisos, solo lectura y colo
     for (const x of [A, B, C]) assert.deepEqual(x.errores, []);
   } finally { await nav.close(); await app.cerrar(); await sim.cerrar(); }
 });
+
+test("a la vez: quién está dentro, cambios en vivo y aviso al escribir en la misma libreta", async () => {
+  const sim = await simuladorSupabase(), app = await servirAppConCuenta(sim), nav = await chromium.launch();
+  try {
+    const A = await persona(nav, app, sim, "ana@ejemplo.com");
+    await apiLocal(A.p, "PUT", "config", { perfil: { nombre: "Ana Torres" } }).catch(() => {});
+    await apiLocal(A.p, "PUT", "mapas/mf", { title: "Física", color: "#2E86AB", notes: "", order: 1 });
+    await apiLocal(A.p, "PUT", "nodos/r", { map: "mf", parent: null, title: "Mecánica", x: 0, y: 0, notes: "" });
+    await apiLocal(A.p, "PUT", "nodos/a", { map: "mf", parent: "r", title: "Cinemática", x: 0, y: 0, notes: "Primera versión" });
+    await apiLocal(A.p, "PUT", "nodos/b", { map: "mf", parent: "r", title: "Dinámica", x: 120, y: 0, notes: "" });
+    await alDia(A.p);
+    const E = await S(A.p, "compartir", "mf", "r", { titulo: "Mecánica", color: "#2E86AB", nombre: "Ana Torres" });
+    const enlace = await S(A.p, "crearInvitacion", E, "editor", { dias: 7 });
+    const B = await persona(nav, app, sim, "bea@ejemplo.com");
+    await apiLocal(B.p, "PUT", "config", { perfil: { nombre: "Bea" } }).catch(() => {});
+    const inv = await B.p.evaluate(t => window.AscensoSync.leerEnlace(t), enlace);
+    await S(B.p, "aceptarInvitacion", inv, "Bea");
+    await llega(B.p, () => window.AscensoLocal.api("GET", "estado").then(e => !!(e.mnodes.a && e.mnodes.b)), null, "la rama llega a Bea");
+    for (const x of [A, B]) { await x.p.reload(); await paginaLista(x.p); await alDia(x.p); }
+    const abrirNodo = async (p, id) => { await p.evaluate(n => { showBoards(); setMap("mf"); irANodo(n); }, id); await p.waitForTimeout(300); };
+    const escribir = async (p, texto) => {
+      if (!await p.locator("#mn-text").count()) await p.click("#mn-md");
+      await p.locator("#mn-text").click(); await p.keyboard.press("Control+End"); await p.keyboard.type(texto);
+    };
+
+    // ---- Las dos abren «Cinemática»; Bea escribe y Ana lo ve (en la libreta, en la píldora y en el mapa)
+    await abrirNodo(A.p, "a"); await abrirNodo(B.p, "a");
+    await esperar(A.p, () => /Bea tiene abierta esta libreta/.test(document.getElementById("mn-presentes").textContent), null, { limite: 15000, que: "Ana ve que Bea está en la libreta" });
+    await escribir(B.p, " y Bea");
+    await esperar(A.p, () => /Bea está escribiendo aquí/.test(document.getElementById("mn-presentes").textContent), null, { limite: 15000, que: "«Bea está escribiendo aquí»" });
+    assert.equal(await A.p.locator(".mv-rama .mv-quien .pres-punto").first().innerText(), "B");
+    if (process.env.CAPTURAS) await A.p.screenshot({ path: process.env.CAPTURAS + "/a-la-vez-escribiendo.png" });
+    assert.ok(await A.p.evaluate(() => presentesPorNodo("mf", mapLevel).has("a")), "su inicial, en el nodo del mapa");
+    await esperar(B.p, () => /Ana Torres tiene abierta esta libreta/.test(document.getElementById("mn-presentes").textContent), null, { limite: 15000, que: "Bea ve a Ana" });
+    // Lo que va por el servidor está cifrado: ni nombres, ni nodos, ni lo que se hace
+    assert.ok(sim.bd.difusiones.length > 0);
+    const difundido = sim.bd.difusiones.join("\n");
+    for (const t of ["Bea", "Ana Torres", "escrib", "nodo", '"a"']) assert.ok(!difundido.includes(t), "el servidor no ve «" + t + "» en la presencia");
+    assert.ok(!sim.todoLoVisto().includes("Mecánica"));
+
+    // ---- Sin escribir, la libreta de Ana se actualiza sola con lo de Bea
+    await B.p.locator("#mn-text").blur();
+    await esperar(A.p, () => /Primera versión y Bea/.test(document.getElementById("mn-md") ? document.getElementById("mn-md").textContent : ""), null, { limite: 15000, que: "la libreta de Ana se actualiza sola" });
+    await esperar(A.p, () => !/escribiendo/.test(document.getElementById("mn-presentes").textContent), null, { limite: 15000, que: "Bea ya no escribe" });
+
+    // ---- Ana escribe; mientras, llega un cambio de Bea a la misma libreta: aviso, sin pisar lo que escribe
+    await escribir(A.p, " · Ana");
+    await alDia(A.p);
+    await llega(B.p, () => window.AscensoLocal.api("GET", "estado").then(e => /· Ana/.test(e.mnodes.a.notes)), null, "lo de Ana llega a Bea");
+    await B.p.evaluate(() => refrescarDatos());
+    await esperar(B.p, () => /· Ana/.test(state.mnodes.a.notes), null, { que: "Bea tiene lo de Ana" });
+    await B.p.evaluate(() => { state.mnodes.a.notes = "Versión de Bea"; save(); });
+    await A.p.locator(".mn-cambio").waitFor({ timeout: 15000 });
+    assert.match(await A.p.locator(".mn-cambio").innerText(), /Bea ha cambiado esta libreta/);
+    if (process.env.CAPTURAS) await A.p.screenshot({ path: process.env.CAPTURAS + "/a-la-vez-aviso.png" });
+    assert.ok(await A.p.evaluate(() => document.activeElement && document.activeElement.id === "mn-text"), "Ana sigue escribiendo");
+    assert.match(await A.p.locator("#mn-text").innerText(), /· Ana/);
+    await A.p.click("[data-versuversion]");
+    await esperar(A.p, () => state.mnodes.a.notes === "Versión de Bea" && /Versión de Bea/.test((document.getElementById("mn-md") || {}).textContent || ""), null, { que: "Ana ve la versión de Bea" });
+    assert.equal(await A.p.locator(".mn-cambio").count(), 0);
+    await alDia(A.p); await A.p.waitForTimeout(500);
+    assert.equal((await apiLocal(A.p, "GET", "estado")).mnodes.a.notes, "Versión de Bea", "no se ha guardado encima lo que Ana escribía");
+    assert.equal((await apiLocal(B.p, "GET", "estado")).mnodes.a.notes, "Versión de Bea");
+
+    // ---- Un cambio en el mapa (otro nodo) se ve al momento
+    await B.p.evaluate(() => { state.mnodes.b.title = "Dinámica de Bea"; save(); });
+    await esperar(A.p, () => state.mnodes.b && state.mnodes.b.title === "Dinámica de Bea", null, { limite: 15000, que: "el mapa de Ana se redibuja" });
+
+    // ---- Bea sale del mapa: Ana deja de verla
+    await B.p.evaluate(() => showDay());
+    await esperar(A.p, () => document.getElementById("mn-presentes").hidden && !document.querySelector(".mv-rama .mv-quien"), null, { limite: 15000, que: "Bea ya no está" });
+    for (const x of [A, B]) assert.deepEqual(x.errores, []);
+  } finally { await nav.close(); await app.cerrar(); await sim.cerrar(); }
+});

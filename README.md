@@ -117,6 +117,14 @@ anulan los enlaces activos o se deja de compartir. Quien abre el enlace ve «Ana
 editar» y, al unirse, se le abre la rama. En la cabecera del mapa, una píldora («Compartida», «Puede editar» o
 «Solo lectura») lleva a esa hoja, donde quien la recibió puede **colocarla dentro de otro mapa** (y volver a su
 propio mapa) o **salir de la rama**.
+**A la vez.** Mientras alguien tiene abierta una libreta de la rama, los demás ven su inicial en ese nodo del mapa
+(y en la píldora de la cabecera) y, en la libreta, «Bea tiene abierta esta libreta» o «Bea está escribiendo aquí».
+Lo que cambian los demás aparece solo: el mapa se redibuja y una libreta que no estás escribiendo se actualiza sin
+más. Si llega un cambio de la libreta que estás escribiendo, no se toca lo que escribes: sale el aviso «Bea ha
+cambiado esta libreta» con **«Ver su versión»** (deja lo tuyo sin guardar y pasa a la suya) o × para seguir con
+la tuya. Gana el último guardado, como entre tus dispositivos. La presencia va por Realtime de Supabase en un canal
+por rama cuyo nombre sale de la clave de la rama y **cifrada con esa clave**: el servidor solo ve que alguien envía
+algo, y no se guarda en ninguna parte.
 Cada rama tiene **su propia clave**, que el servidor nunca ve: viaja en el enlace de invitación, detrás de «#»
 (esa parte de una dirección no se envía a ningún servidor), y cada miembro la guarda cifrada con su propia clave.
 El servidor solo ve quién está en cada rama, con qué permiso, y contenido cifrado.
@@ -313,6 +321,9 @@ Solo hace falta si quieres sincronizar. Paso a paso:
    mapas con otras cuentas. Sin ella todo lo demás funciona igual; solo «Colaborar» avisa de que falta.
 3. **Comprueba Realtime**: en *Database → Publications*, la publicación `supabase_realtime` debe incluir las tablas
    `cambios` y `cambios_espacio` (las migraciones ya las añaden).
+   Para ver quién está dentro de una rama se usan canales de *Broadcast* públicos (lo que va por ellos está cifrado
+   y su nombre sale de la clave de la rama): deja activado «Allow public access» en *Realtime → Settings* (viene así).
+   Si lo desactivas, solo se pierde ese aviso; todo lo demás funciona igual.
 4. **Email de confirmación**: en *Authentication → Sign In / Providers → Email*, deja activado «Confirm email».
    En *Authentication → URL Configuration*, pon en **Site URL** la dirección de la aplicación
    (`https://<usuario>.github.io/<repositorio>/ascenso.html`) y añádela también en **Redirect URLs**. Ahí vuelven

@@ -9345,12 +9345,99 @@ html.bloqueada body > :not(#bloqueo) {
   padding: 2px 8px;
 }
 @media (max-width: 699px) {
-  .mv-rama span {
+  .mv-rama > span:not(.mv-quien) {
     display: none;
   }
   .mv-rama {
     padding: 4px 6px;
   }
+}
+/* A la vez: quién está dentro (iniciales en la píldora y en la libreta) */
+.mv-quien {
+  display: inline-flex;
+  margin-left: 2px;
+}
+.pres-punto {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--c, var(--muted));
+  color: #fff;
+  font-style: normal;
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.pres-punto + .pres-punto {
+  margin-left: -4px;
+}
+.pres-punto.mas {
+  background: var(--muted);
+}
+.pres-punto.escribe {
+  animation: pres-latido 1.6s ease-in-out infinite;
+}
+@keyframes pres-latido {
+  50% {
+    box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px color-mix(in srgb, var(--c) 45%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pres-punto.escribe {
+    animation: none;
+  }
+}
+.mn-presentes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.mn-presentes[hidden] {
+  display: none;
+}
+.mn-presentes > span {
+  margin-left: 2px;
+}
+.mn-presentes.escribe > span {
+  color: var(--ink);
+}
+/* Aviso: otra persona ha cambiado la libreta que se está escribiendo */
+.mn-cambio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--acc, var(--gold)) 45%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--acc, var(--gold)) 10%, var(--surface2));
+  font-size: 0.85rem;
+}
+.mn-cambio > span {
+  flex: 1;
+}
+.mn-cambio button {
+  font: inherit;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.mn-cambio .mn-cambio-ver {
+  font-weight: 600;
+}
+.mn-cambio .mn-cambio-x {
+  border: 0;
+  padding: 4px 8px;
+  font-size: 1rem;
 }
 .cmp-lista + .cmp-btn,
 .cmp-lista + div + .cmp-btn {

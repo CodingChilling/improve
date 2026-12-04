@@ -293,6 +293,125 @@ function nivelCerrado(mid,nivel){
   if(soloLectura(ramaDeNivel(mid,nivel))) return true;
   const r=!nivel&&ramaDelMapa(mid); return !!r&&!r.propio&&r.raiz.tipo==="nodo";
 }
+
+// ---- A la vez: quién está dentro de una rama compartida ----
+// Cada pestaña cuenta a los demás de la rama (cifrado, ver sync.js) qué libreta tiene abierta y si escribe en ella;
+// los demás ven su inicial en ese nodo del mapa y, en la libreta, «Ana está escribiendo aquí».
+let presentes=[];                 // [{espacio, quien, nombre, nodo, escribiendo}] (sin esta pestaña)
+let presEnviada="null", escribiendoAhora=false, tEscribe=null;
+const inicialDe=n=>([...String(n||"").trim()][0]||"?").toUpperCase();
+const nombreDe=p=>p.nombre||"Alguien";
+// Un color fijo para cada persona (sale de su nombre), para reconocerla de un vistazo
+const colorDe=p=>{ let h=0; for(const ch of nombreDe(p)) h=(h*31+ch.codePointAt(0))>>>0; return M_COLORS[h%(M_COLORS.length-1)]; };
+const listaNombres=ps=>{ const n=[...new Set(ps.map(nombreDe))]; return n.length<=1?n.join(""):n.slice(0,-1).join(", ")+" y "+n[n.length-1]; };
+function presenciaPropia(){
+  if(boardsView.hidden||document.hidden) return null;
+  const mid=curMapId(); if(!mid||!state.maps[mid]) return null;
+  const s=noteSubject(), nodo=s.kind==="node"?s.id:null;
+  const r=nodo?ramaDeNodo(nodo):(ramaDeNivel(mid,mapLevel)||ramaDelMapa(mid));
+  if(!r) return null;
+  const nombre=window.AscensoCompartir&&AscensoCompartir.miNombre?AscensoCompartir.miNombre():"";
+  return {espacio:r.id,nodo,escribiendo:!!nodo&&escribiendoAhora&&!soloLectura(r),nombre};
+}
+function avisarPresencia(){
+  if(!window.AscensoSync||!AscensoSync.presencia||!ramas.length&&presEnviada==="null") return;
+  const d=presenciaPropia(), k=JSON.stringify(d);
+  if(k===presEnviada) return;
+  presEnviada=k; AscensoSync.presencia(d);
+}
+// Escribir en la libreta (o en su título) cuenta como «escribiendo» hasta 5 s después de la última tecla
+document.addEventListener("input",e=>{
+  if(!e.target.closest||!e.target.closest("#mv-note")) return;
+  escribiendoAhora=true; clearTimeout(tEscribe); tEscribe=setTimeout(()=>{ escribiendoAhora=false; avisarPresencia(); },5000);
+  avisarPresencia();
+});
+document.addEventListener("focusout",e=>{ if(escribiendoAhora&&e.target.closest&&e.target.closest("#mv-note")){ escribiendoAhora=false; clearTimeout(tEscribe); setTimeout(avisarPresencia,0); } });
+document.addEventListener("visibilitychange",()=>avisarPresencia());
+setInterval(avisarPresencia,1500);
+document.addEventListener("ascenso:presencia",e=>{ presentes=Array.isArray(e.detail&&e.detail.lista)?e.detail.lista:[]; pintarPresentes(); });
+// Las personas que hay en un nodo o dentro de él, vistas desde un nivel del mapa: nodo de ese nivel → personas
+function presentesPorNodo(mid,nivel){
+  const m=new Map();
+  for(const p of presentes){
+    let x=p.nodo, g=0;
+    while(x&&state.mnodes[x]&&g++<500){
+      const n=state.mnodes[x];
+      if(n.map===mid&&(n.parent||null)===(nivel||null)){ if(!m.has(x)) m.set(x,[]); m.get(x).push(p); break; }
+      x=n.parent;
+    }
+  }
+  return m;
+}
+const puntosHTML=ps=>ps.slice(0,4).map(p=>`<i class="pres-punto${p.escribiendo?" escribe":""}" style="--c:${colorDe(p)}" title="${esc(nombreDe(p))}${p.escribiendo?" · escribiendo":""}">${esc(inicialDe(nombreDe(p)))}</i>`).join("")+(ps.length>4?`<i class="pres-punto mas">+${ps.length-4}</i>`:"");
+function pintarPresentes(){
+  // En la libreta: quién la tiene abierta y quién escribe en ella
+  const el=document.getElementById("mn-presentes");
+  if(el){
+    const s=noteSubject(), aqui=s.kind==="node"?presentes.filter(p=>p.nodo===s.id):[];
+    const escriben=aqui.filter(p=>p.escribiendo);
+    el.hidden=!aqui.length;
+    el.innerHTML=aqui.length?`${puntosHTML(aqui)}<span></span>`:"";
+    if(aqui.length) el.querySelector("span").textContent=escriben.length
+      ?`${listaNombres(escriben)} ${escriben.length>1?"están":"está"} escribiendo aquí`
+      :`${listaNombres(aqui)} ${new Set(aqui.map(nombreDe)).size>1?"tienen":"tiene"} abierta esta libreta`;
+    el.classList.toggle("escribe",!!escriben.length);
+  }
+  // En la píldora de la rama: las iniciales de quién está dentro
+  for(const b of document.querySelectorAll(".mv-rama[data-mrama]")){
+    let q=b.querySelector(".mv-quien");
+    const ps=presentes.filter(p=>p.espacio===b.dataset.mrama);
+    if(!ps.length){ if(q) q.remove(); continue; }
+    if(!q){ q=document.createElement("span"); q.className="mv-quien"; b.appendChild(q); }
+    const unicos=[...new Map(ps.map(p=>[p.quien,p])).values()];
+    q.innerHTML=puntosHTML(unicos);
+    b.title="Compartida · dentro: "+listaNombres(unicos);
+  }
+  if(typeof MG!=="undefined"&&MG) mgDraw();
+}
+// Si llega un cambio de otra persona a la libreta que se está escribiendo, no se pisa lo que se escribe: se avisa
+// y se puede ver su versión. Si no, gana el último guardado (como entre dispositivos).
+let avisoLibreta=null;            // {nodo, notas, titulo} de la versión de la que ya se ha avisado
+async function revisarLibretaAbierta(intento=0){
+  const a=document.activeElement, box=document.getElementById("mv-note");
+  if(!LOCAL||!box||!a||!box.contains(a)||!(a.isContentEditable||a.id==="mn-title")) return;
+  const s=noteSubject(); if(s.kind!=="node"||!ramaDeNodo(s.id)) return;
+  if(guardadoEnCurso()){ if(intento<20) setTimeout(()=>revisarLibretaAbierta(intento+1),300); return; }
+  let remote; try{ remote=await api("GET","estado"); }catch(e){ return; }
+  const r=remote.mnodes&&remote.mnodes[s.id], antes=synced&&synced.mnodes&&synced.mnodes[s.id], mio=state.mnodes[s.id];
+  if(!r||!antes||!mio||noteSubject().id!==s.id) return;
+  if(r.notes===antes.notes&&r.title===antes.title) return;                 // el cambio era de otra cosa
+  if(r.notes===mio.notes&&r.title===mio.title) return;
+  if(avisoLibreta&&avisoLibreta.nodo===s.id&&avisoLibreta.notas===r.notes&&avisoLibreta.titulo===r.title) return;
+  const ps=presentes.filter(p=>p.nodo===s.id), r2=ramaDeNodo(s.id), otros=presentes.filter(p=>p.espacio===(r2&&r2.id));
+  const quien=ps.find(p=>p.escribiendo)||ps[0]||(new Set(otros.map(nombreDe)).size===1?otros[0]:null);
+  avisoLibreta={nodo:s.id,notas:r.notes,titulo:r.title,texto:`${quien?nombreDe(quien):"Otra persona"} ha cambiado esta libreta`,cerrado:false};
+  pintarAvisoLibreta();
+}
+function pintarAvisoLibreta(){
+  const box=document.getElementById("mv-note"), texto=avisoLibreta&&!avisoLibreta.cerrado&&avisoLibreta.texto;
+  if(!box) return;
+  if(!texto){ const v=box.querySelector(".mn-cambio"); if(v) v.remove(); return; }
+  let t=box.querySelector(".mn-cambio");
+  if(!t){ t=document.createElement("div"); t.className="mn-cambio"; t.setAttribute("role","status");
+    const head=box.querySelector(".mn-head"); if(head) head.after(t); else box.prepend(t); }
+  t.innerHTML=`<span></span><button type="button" class="mn-cambio-ver" data-versuversion>Ver su versión</button><button type="button" class="mn-cambio-x" data-cerraraviso aria-label="Seguir con la mía" title="Seguir con la mía">×</button>`;
+  t.querySelector("span").textContent=texto;
+}
+// «Ver su versión»: se deja lo que se estaba escribiendo sin guardar y se pasa a la versión que ha llegado
+function verSuVersion(){
+  const a=avisoLibreta; avisoLibreta=null;
+  const n=a&&state.mnodes[a.nodo]; if(!n) return;
+  clearTimeout(saveSoonT); saveSoonT=null;
+  n.notes=a.notas; n.title=a.titulo;
+  if(synced&&synced.mnodes&&synced.mnodes[a.nodo]){ synced.mnodes[a.nodo].notes=a.notas; synced.mnodes[a.nodo].title=a.titulo; }
+  escribiendoAhora=false; mNoteEditing=false;
+  if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+  renderMapNote(); mgDraw();
+  refrescarDatos();
+}
+document.addEventListener("ascenso:datos-externos",()=>revisarLibretaAbierta());
+// Los botones del aviso no quitan el foco de la libreta (así no se repinta bajo el dedo antes del clic)
+document.addEventListener("mousedown",e=>{ if(e.target.closest&&e.target.closest(".mn-cambio button")) e.preventDefault(); });
 let sel = new Date(); sel.setHours(0,0,0,0);
 
 
@@ -2618,6 +2737,7 @@ function renderMapNoteNow(){
         <input type="number" id="mn-pg" min="1" value="1" aria-label="Página actual"> de <b id="mn-pgs">1</b></label>
     </div>
     <div class="mn-meta"><span>${meta}</span><span class="mn-key">${keyName("Ctrl+I")}: índice</span>${leer?"":`<label class="mn-addimg" title="${keyName("Añadir imágenes (también puedes pegarlas con Ctrl+V")} o arrastrarlas)">+ Imagen<input type="file" id="mn-file" accept="image/*" multiple hidden></label>`}<span class="mn-count" id="mn-count" hidden></span>${colors}</div>
+    <div class="mn-presentes" id="mn-presentes" aria-live="polite" hidden></div>
     ${addSub?`<button type="button" class="mn-addsub" data-maddsub>+ Añadir subnodos</button>`:""}
     ${NP.rico?`<div class="rc-cab">${AscensoTexto.barraHTML()}</div>`:""}
     <div class="mn-body" id="mn-body">
@@ -2636,6 +2756,8 @@ function renderMapNoteNow(){
     AscensoTexto.montar(ed,box.querySelector(".rc-barra"),{limite:n=>{ if((NP.srcLen||0)+n>LIMITE_LIBRETA){ noteCount(LIMITE_LIBRETA); return true; } return false; }});
   } else if(mNoteEditing){ const ed=document.getElementById("mn-text"); edRender(ed,s.o.notes); NP.srcLen=s.o.notes.length; }
   npMount(s); noteCount(s.o.notes.length);
+  if(avisoLibreta&&avisoLibreta.nodo!==s.id) avisoLibreta=null;
+  pintarAvisoLibreta(); pintarPresentes(); avisarPresencia();
 }
 
 // ======================================================================
@@ -3305,6 +3427,7 @@ function mgDraw(){
   if(focus){ near.add(focus); for(const [,l] of links){ if(l.a===focus) near.add(l.b); if(l.b===focus) near.add(l.a); } }
   const anim=!reduceMotion(), nowMs=performance.now(), now=nowMs/1000;
   const dragging=new Set(MG.drag?MG.drag.ids:[]);
+  const pres=presentes.length?presentesPorNodo(mid,mapLevel):null;
   // Posición animada: un pequeño vaivén distinto para cada nodo (no afecta a la posición guardada)
   const ap=id=>{ const p=posOf(id); if(!anim||p.x==null||dragging.has(id)) return p; const ph=phaseOf(id);
     return {x:p.x+Math.cos(now*.55+ph)*1.6, y:p.y+Math.sin(now*.7+ph*1.3)*2.2}; };
@@ -3344,6 +3467,15 @@ function mgDraw(){
       ctx.strokeStyle=col; ctx.lineWidth=2.4/c.z; ctx.setLineDash([4/c.z,3/c.z]); ctx.beginPath(); ctx.arc(p.x,p.y,r+16,0,7); ctx.stroke(); ctx.setLineDash([]); }
     if(c.z>.6||g>=2||hi||sel||MG.dropTarget===id){ ctx.globalAlpha=vis; ctx.fillStyle=hi||sel?ink:muted; ctx.textAlign="center";
       ctx.font=`${hi||sel?600:500} ${Math.round(13/Math.max(c.z,.75))}px ${font}`; ctx.fillText(n.title,p.x,p.y+r+16); }
+    // Quién tiene abierta la libreta de este nodo (o de algo que cuelga de él): un puntito con su inicial
+    const aqui=pres&&pres.get(id);
+    if(aqui){ const u=[...new Map(aqui.map(q=>[q.quien,q])).values()].slice(0,3), rad=7.5/Math.max(c.z,.75);
+      u.forEach((q,i)=>{ const x=p.x+r*.75+rad*(1+i*1.7), y=p.y-r*.75-rad*.6;
+        ctx.globalAlpha=1; ctx.fillStyle=colorDe(q); ctx.beginPath(); ctx.arc(x,y,rad,0,7); ctx.fill();
+        ctx.strokeStyle=v("--bg")||"#fff"; ctx.lineWidth=1.5/c.z; ctx.stroke();
+        if(q.escribiendo){ ctx.strokeStyle=colorDe(q); ctx.globalAlpha=anim?.35+.35*Math.sin(now*4):.6; ctx.lineWidth=1.4/c.z; ctx.beginPath(); ctx.arc(x,y,rad+3/c.z,0,7); ctx.stroke(); moving=true; }
+        ctx.globalAlpha=1; ctx.fillStyle="#fff"; ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.font=`700 ${Math.round(rad*1.15)}px ${font}`;
+        ctx.fillText(inicialDe(nombreDe(q)),x,y+.5); ctx.textBaseline="alphabetic"; }); }
   }
   ctx.globalAlpha=1; ctx.setTransform(dpr,0,0,dpr,0,0);
   if(MG.rect){ const R=MG.rect, x=Math.min(R.x0,R.x1), y=Math.min(R.y0,R.y1), w=Math.abs(R.x1-R.x0), h=Math.abs(R.y1-R.y0);
@@ -3820,6 +3952,8 @@ bvBody.addEventListener("click",e=>{
   if(q("[data-nmcancel]")){ e.stopImmediatePropagation(); nbMapOpen=false; renderBoards(); return; }
   if((el=q(".mcard[data-map]"))){ e.stopImmediatePropagation(); if(!bJustDragged) setMap(el.dataset.map); return; }
   if(!curMapId()) return;
+  if(q("[data-versuversion]")){ verSuVersion(); return; }
+  if(q("[data-cerraraviso]")){ if(avisoLibreta) avisoLibreta.cerrado=true; pintarAvisoLibreta(); return; }
   if(q("[data-mhelp]")){ toggleHelp(); return; }
   if((el=q("[data-mlevel]"))){ goLevel(el.dataset.mlevel||null); return; }
   if((el=q("[data-irnodo]"))){ irANodo(el.dataset.irnodo); return; }

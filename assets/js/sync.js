@@ -141,7 +141,9 @@ window.AscensoSync=(()=>{
         const bruta=await Cifrado.desenvolverConDatos(c.claves,f.clave_envuelta);
         let claves; try{ claves=await Cifrado.clavesDeDatos(bruta); } finally{ bruta.fill(0); }
         const s=f.espacios||{}, info=await Cifrado.descifrar(claves,s.info), propio=s.dueno===c.userId;
-        nuevos.set(f.espacio,{claves,dueno:s.dueno,rol:propio?"dueno":f.rol,propio});
+        // El canal de presencia de la rama se llama como una etiqueta de su clave: sin la clave no se puede encontrar
+        const tema="realtime:presencia-"+await Cifrado.etiqueta(claves,"presencia",f.espacio);
+        nuevos.set(f.espacio,{claves,dueno:s.dueno,rol:propio?"dueno":f.rol,propio,tema});
         lista.push({id:f.espacio,rol:propio?"dueno":f.rol,propio,raiz:info.raiz,titulo:info.titulo,color:info.color,de:info.de});
       }catch(e){ /* una rama que no se puede abrir se ignora */ }
     }
@@ -150,7 +152,7 @@ window.AscensoSync=(()=>{
     esps=nuevos;
     await Almacen.ponerMeta("espacios_claves",[...nuevos].map(([id,e])=>({id,...e})));
     await Local.ponerEspacios(lista);
-    if(antes!==[...nuevos.keys()].sort().join()) tiempoReal.reconectar();
+    if(antes!==[...nuevos.keys()].sort().join()){ tiempoReal.reconectar(); presencia.limpiar(); }
   }
   const escribible=k=>!!k&&(k.propio||k.rol==="editor");
   const rutaAdjuntoEspacio=async(e,k,id)=>"/storage/v1/object/adjuntos/espacios/"+e+"/"+await Cifrado.etiqueta(k.claves,"adjunto",id);
@@ -373,11 +375,13 @@ window.AscensoSync=(()=>{
 
   // ---------------------------------------------------------------- Realtime: aviso de cambios en la cuenta
   const tiempoReal=(()=>{
-    let ws=null, latido=null, ref=0, reintento=null, intentos=0, tema="";
-    const enviar=(evento,carga)=>{ if(ws&&ws.readyState===1) ws.send(JSON.stringify({topic:evento==="heartbeat"?"phoenix":tema,event:evento,payload:carga,ref:String(++ref)})); };
+    let ws=null, latido=null, ref=0, reintento=null, intentos=0, tema="", canales=new Map();   // canales: tema → espacio
+    const enviarA=(t,evento,carga)=>{ if(ws&&ws.readyState===1) ws.send(JSON.stringify({topic:t,event:evento,payload:carga,ref:String(++ref)})); };
+    const enviar=(evento,carga)=>enviarA(evento==="heartbeat"?"phoenix":tema,evento,carga);
     function cerrar(){
       clearInterval(latido); clearTimeout(reintento); latido=reintento=null;
       if(ws){ ws.onclose=ws.onmessage=ws.onerror=ws.onopen=null; try{ ws.close(); }catch(e){} ws=null; }
+      canales=new Map();
     }
     function conectar(){
       if(ws||!cuenta||!lider||typeof WebSocket!=="function") return;
@@ -391,12 +395,19 @@ window.AscensoSync=(()=>{
         enviar("phx_join",{config:{broadcast:{self:false},presence:{key:""},
           postgres_changes:[{event:"INSERT",schema:"public",table:"cambios",filter:"user_id=eq."+c.userId},
             ...[...esps.keys()].map(e=>({event:"INSERT",schema:"public",table:"cambios_espacio",filter:"espacio=eq."+e}))]},access_token:c.sesion.acceso});
+        // Un canal de Broadcast por rama, para la presencia (quién está dentro y qué libreta tiene abierta)
+        canales=new Map([...esps].filter(([,k])=>k.tema).map(([e,k])=>[k.tema,e]));
+        for(const t of canales.keys()) enviarA(t,"phx_join",{config:{broadcast:{self:false,ack:false},presence:{key:""},postgres_changes:[],private:false},access_token:c.sesion.acceso});
         latido=setInterval(()=>enviar("heartbeat",{}),25000);
-        pedirCiclo(0);                                            // por si llegó algo mientras no había conexión
+        pedirCiclo(0);
+        presencia.reenviar();                                     // quien ya estaba dentro vuelve a saber de esta pestaña                                            // por si llegó algo mientras no había conexión
       };
       s.onmessage=m=>{
         let d; try{ d=JSON.parse(m.data); }catch(e){ return; }
         // Solo es un aviso: los cambios se piden después por la vía normal (una libreta puede no caber en el mensaje)
+        if(d&&d.event==="broadcast"&&canales.has(d.topic)&&d.payload&&d.payload.event==="presencia"){
+          presencia.recibir(canales.get(d.topic),d.payload.payload); return;
+        }
         if(d&&d.event==="postgres_changes"){
           const fila=d.payload&&d.payload.data&&d.payload.data.record;
           if(!fila||fila.dispositivo!==dispositivo) pedirCiclo(150);
@@ -408,9 +419,87 @@ window.AscensoSync=(()=>{
         if(cuenta&&lider&&estado!=="error") reintento=setTimeout(conectar,Math.min(60000,1000*2**Math.min(++intentos,6)));
       };
     }
-    const nuevoToken=()=>{ if(cuenta) enviar("access_token",{access_token:cuenta.sesion.acceso}); };
+    const nuevoToken=()=>{ if(cuenta){ enviar("access_token",{access_token:cuenta.sesion.acceso}); for(const t of canales.keys()) enviarA(t,"access_token",{access_token:cuenta.sesion.acceso}); } };
     const reconectar=()=>{ if(ws){ cerrar(); conectar(); } };
-    return {conectar,cerrar,nuevoToken,reconectar};
+    // Envía algo a los demás de una rama (si su canal está abierto)
+    const difundir=(espacio,carga)=>{ for(const [t,e] of canales) if(e===espacio) enviarA(t,"broadcast",{type:"broadcast",event:"presencia",payload:carga}); };
+    return {conectar,cerrar,nuevoToken,reconectar,difundir};
+  })();
+
+  // ---------------------------------------------------------------- presencia en las ramas compartidas
+  // Quién está dentro de una rama, qué nodo tiene abierto y si está escribiendo en su libreta. Va por Broadcast de
+  // Realtime, en un canal por rama cuyo nombre sale de la clave de la rama, y cifrado con esa clave: el servidor
+  // solo ve que alguien envía algo. No se guarda en ninguna parte (ni en el dispositivo ni en el servidor).
+  // Con varias pestañas, la que sincroniza envía y recibe por todas (las demás le pasan su estado por el canal).
+  const presencia=(()=>{
+    const pestana=Cifrado.aB64u(crypto.getRandomValues(new Uint8Array(6)));
+    const VIVE=50000, CADA=20000;
+    let propia=null;               // lo que esta pestaña cuenta de sí: {espacio, nodo, escribiendo, nombre}
+    const mias=new Map();          // (en la pestaña que sincroniza) pestaña → {espacio, nodo, escribiendo, nombre, t}
+    const otros=new Map();         // espacio|quien → {espacio, quien, nombre, nodo, escribiendo, hasta}
+    let lista=[], tReenvio=null;
+    function publicar(){
+      lista=[...otros.values()].map(({hasta,...o})=>o);
+      document.dispatchEvent(new CustomEvent("ascenso:presencia",{detail:{lista}}));
+      if(canal&&lider) canal.postMessage({tipo:"presentes",lista});
+    }
+    async function emitir(quien,d){
+      const k=d&&esps.get(d.espacio), c=cuenta; if(!k||!c) return;
+      try{ tiempoReal.difundir(d.espacio,{c:await Cifrado.cifrar(k.claves,{q:quien,u:c.userId,n:String(d.nombre||"").slice(0,60),nodo:d.nodo||null,e:!!d.escribiendo})}); }catch(e){}
+    }
+    async function salirDe(quien,espacio){
+      const k=esps.get(espacio), c=cuenta; if(!k||!c) return;
+      try{ tiempoReal.difundir(espacio,{c:await Cifrado.cifrar(k.claves,{q:quien,u:c.userId,fuera:true})}); }catch(e){}
+    }
+    // En la pestaña que sincroniza: el estado de una pestaña (esta u otra) cambia
+    function anotar(quien,d){
+      const antes=mias.get(quien);
+      if(antes&&(!d||antes.espacio!==d.espacio)) salirDe(quien,antes.espacio);
+      if(d&&d.espacio){ mias.set(quien,{...d,t:Date.now()}); if(!antes||JSON.stringify({...antes,t:0})!==JSON.stringify({...d,t:0})) emitir(quien,d); }
+      else mias.delete(quien);
+    }
+    // La página cuenta dónde está: d = {espacio, nodo, escribiendo, nombre} o null (fuera de toda rama)
+    function poner(d){
+      propia=d&&d.espacio?{espacio:d.espacio,nodo:d.nodo||null,escribiendo:!!d.escribiendo,nombre:d.nombre||""}:null;
+      if(lider) anotar(pestana,propia);
+      else if(canal) canal.postMessage({tipo:"presencia",quien:pestana,d:propia});
+    }
+    function recibir(espacio,carga){
+      const k=esps.get(espacio), c=cuenta; if(!k||!c||!carga||typeof carga.c!=="string") return;
+      Cifrado.descifrar(k.claves,carga.c).then(m=>{
+        if(!m||typeof m.q!=="string"||m.u===c.userId||cuenta!==c) return;      // (otra pestaña o dispositivo de esta cuenta)
+        const id=espacio+"|"+m.q;
+        if(m.fuera){ if(otros.delete(id)) publicar(); return; }
+        const nuevo=!otros.has(id);
+        otros.set(id,{espacio,quien:m.q,nombre:String(m.n||"").slice(0,60),nodo:typeof m.nodo==="string"?m.nodo:null,escribiendo:!!m.e,hasta:Date.now()+VIVE});
+        publicar();
+        if(nuevo) reenviar();                                   // quien acaba de llegar sabe enseguida quién hay
+      }).catch(()=>{});
+    }
+    // Vuelve a contar a todos dónde están las pestañas de este dispositivo (al conectar o al llegar alguien)
+    function reenviar(){ clearTimeout(tReenvio); tReenvio=setTimeout(()=>{ for(const [q,d] of mias) emitir(q,d); },400); }
+    function limpiar(){                                           // las ramas han cambiado
+      for(const [id,o] of otros) if(!esps.has(o.espacio)) otros.delete(id);
+      for(const [q,d] of mias) if(!esps.has(d.espacio)) mias.delete(q);
+      publicar();
+    }
+    setInterval(()=>{
+      const ahora=Date.now();
+      if(!lider){ if(propia&&canal) canal.postMessage({tipo:"presencia",quien:pestana,d:propia}); return; }
+      if(propia) mias.set(pestana,{...propia,t:ahora});
+      for(const [q,d] of mias) if(ahora-d.t>VIVE) mias.delete(q); else emitir(q,d);
+      let cambio=false; for(const [id,o] of otros) if(o.hasta<ahora){ otros.delete(id); cambio=true; }
+      if(cambio) publicar();
+    },CADA);
+    // Al cerrar la pestaña, los demás dejan de verla enseguida
+    window.addEventListener("pagehide",()=>{ if(propia) poner(null); });
+    // Mensajes entre pestañas
+    function deCanal(d){
+      if(d.tipo==="presencia"&&lider) anotar(String(d.quien),d.d||null);
+      if(d.tipo==="presentes"&&!lider&&Array.isArray(d.lista)){ lista=d.lista; document.dispatchEvent(new CustomEvent("ascenso:presencia",{detail:{lista}})); }
+    }
+    function vaciar(){ mias.clear(); otros.clear(); propia=null; publicar(); }
+    return {poner,recibir,reenviar,limpiar,deCanal,vaciar,lista:()=>lista};
   })();
 
   // ---------------------------------------------------------------- imágenes de las libretas
@@ -659,6 +748,7 @@ window.AscensoSync=(()=>{
   // Al salir de la cuenta (o cambiar de cuenta) se olvidan las ramas: sus claves y lo que otros me habían compartido
   async function olvidarEspacios(){
     esps=new Map();
+    presencia.vaciar();
     const metas=await Almacen.todos("meta");
     await Almacen.tx(["meta"],"readwrite",s=>{ for(const m of metas) if(/^(seq_espacio|completa_espacio|adj_espacio):/.test(m.clave)) s.meta.delete(m.clave); s.meta.delete("espacios_claves"); });
     await Local.ponerEspacios([]);
@@ -784,7 +874,8 @@ window.AscensoSync=(()=>{
         if(cuenta&&await sesionGuardada(cuenta)) return;
         await cargarCuenta(); detener(); arrancar();
       }
-      if(d.tipo==="pregunta"&&lider) canal.postMessage({tipo:"estado",info:informe()});      // una pestaña recién abierta pregunta cómo va
+      if(d.tipo==="pregunta"&&lider) canal.postMessage({tipo:"estado",info:informe()});
+      if(d.tipo==="presencia"||d.tipo==="presentes") presencia.deCanal(d);      // una pestaña recién abierta pregunta cómo va
       if(d.tipo==="estado") clearTimeout(tRelevo);              // la pestaña que sincroniza está viva
       if(d.tipo==="estado"&&!lider&&d.info){ estado=d.info.estado; detalle=d.info.detalle; pendientes=d.info.pendientes; if(d.info.guardado) guardado=d.info.guardado; document.dispatchEvent(new CustomEvent("ascenso:sync",{detail:informe()})); }
     };
@@ -822,5 +913,6 @@ window.AscensoSync=(()=>{
           // Ramas compartidas
           compartir, crearInvitacion, leerEnlace, verInvitacion, aceptarInvitacion, miembros, cambiarRol, quitarMiembro,
           invitaciones, anularInvitacion, dejarDeCompartir, salirDeRama, actualizarRamas:()=>paraPersona(cargarEspacios),
-          compartirDisponible:()=>compartirDisponible, conCuenta:()=>!!cuenta};
+          compartirDisponible:()=>compartirDisponible, conCuenta:()=>!!cuenta,
+          presencia:d=>presencia.poner(d), presentes:()=>presencia.lista()};
 })();

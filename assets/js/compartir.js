@@ -510,5 +510,5 @@ footer{margin-top:40px;text-align:center}
   leerInvitacion();
   window.addEventListener("hashchange",leerInvitacion);
 
-  return {abrir, html, enviarCopia, rama, nombreArchivo, hoja:()=>hoja};
+  return {abrir, html, enviarCopia, rama, nombreArchivo, miNombre, hoja:()=>hoja};
 })();

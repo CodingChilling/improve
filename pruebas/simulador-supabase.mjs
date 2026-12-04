@@ -23,7 +23,7 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600, com
 
   // Como en Supabase, el testigo de renovación es de un solo uso: quien presenta uno ya gastado pierde la sesión
   // entera (todos los testigos de esa «familia»). bd.usados recuerda los gastados y a qué familia pertenecían.
-  bd.usados = new Map(); bd.familias = new Map();
+  bd.usados = new Map(); bd.familias = new Map(); bd.difusiones = [];
   const sesion = (u, familia = azar()) => {
     const access_token = "acc." + azar(), refresh_token = "ren." + azar();
     bd.tokens.set(access_token, { userId: u.id, caduca: Date.now() + caducidad * 1000, familia });
@@ -256,7 +256,18 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600, com
         if (op === 8) { socket.end(); return; }
         if (op !== 1) continue;
         let msj; try { msj = JSON.parse(carga.toString("utf8")); } catch (err) { continue; }
-        if (msj.event === "phx_join") {
+        // Canales de Broadcast (presencia en las ramas): cualquiera con sesión que conozca el nombre del canal
+        // puede unirse; el mensaje se reenvía tal cual a los demás del canal (self:false). El servidor no lo guarda.
+        if (msj.event === "phx_join" && /^realtime:presencia-/.test(msj.topic)) {
+          const s = bd.tokens.get(msj.payload && msj.payload.access_token), ok = !!(s && s.caduca > Date.now());
+          if (ok) (e.canales ||= new Set()).add(msj.topic);
+          enviarWs(socket, { topic: msj.topic, event: "phx_reply", ref: msj.ref, payload: { status: ok ? "ok" : "error", response: {} } });
+        } else if (msj.event === "broadcast") {
+          if (!(e.canales && e.canales.has(msj.topic))) continue;
+          bd.difusiones.push(JSON.stringify(msj.payload));
+          for (const o of enchufes) if (o !== e && o.canales && o.canales.has(msj.topic))
+            enviarWs(o.socket, { topic: msj.topic, event: "broadcast", ref: null, payload: msj.payload });
+        } else if (msj.event === "phx_join") {
           const s = bd.tokens.get(msj.payload && msj.payload.access_token);
           if (s && s.caduca > Date.now()) { e.userId = s.userId; e.tema = msj.topic;
             e.espacios = (((msj.payload.config || {}).postgres_changes) || []).filter(x => x.table === "cambios_espacio").map(x => String(x.filter || "").replace(/^espacio=eq\./, "")); }
@@ -278,7 +289,7 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600, com
       cortar(si) { cortado = si; if (si) for (const e of enchufes) e.socket.destroy(); },
       caducarSesiones() { for (const t of bd.tokens.values()) t.caduca = 0; },
       // Todo lo que el servidor ha llegado a ver, en un solo texto (para buscar si se ha escapado algo sin cifrar)
-      todoLoVisto() { return JSON.stringify([...bd.perfiles.values(), bd.cambios, bd.dispositivos, [...bd.espacios.values()], bd.miembros, bd.invitaciones, bd.cambiosEspacio]) + bd.peticiones.map(p => p.ruta + p.cuerpo).join("\n") + [...bd.archivos.values()].map(b => b.toString("latin1")).join("\n"); },
+      todoLoVisto() { return JSON.stringify([...bd.perfiles.values(), bd.cambios, bd.dispositivos, [...bd.espacios.values()], bd.miembros, bd.invitaciones, bd.cambiosEspacio, bd.difusiones]) + bd.peticiones.map(p => p.ruta + p.cuerpo).join("\n") + [...bd.archivos.values()].map(b => b.toString("latin1")).join("\n"); },
       cerrar: () => new Promise(r => { for (const e of enchufes) e.socket.destroy(); srv.closeAllConnections(); srv.close(r); }),
     });
   }));
