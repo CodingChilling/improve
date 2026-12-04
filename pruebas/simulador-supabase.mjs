@@ -1,4 +1,5 @@
-// Simulador mínimo de Supabase para las pruebas: Auth, PostgREST (perfiles, cambios, dispositivos), Storage y Realtime.
+// Simulador mínimo de Supabase para las pruebas: Auth, PostgREST (perfiles, cambios, dispositivos y, con
+// «compartir», las ramas compartidas de 002_compartir.sql), Storage y Realtime.
 // Imita solo lo que usa Ascenso, con las mismas reglas que la migración (cada persona ve y añade solo lo suyo;
 // los cambios no se modifican ni se borran). No sustituye a probar contra un proyecto real: no ejecuta el SQL.
 // Todo queda en memoria, a la vista de las pruebas, para comprobar qué llega al servidor (y que llega cifrado).
@@ -7,8 +8,16 @@ import crypto from "node:crypto";
 
 const azar = () => crypto.randomBytes(18).toString("base64url");
 
-export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600 } = {}) {
-  const bd = { usuarios: new Map(), tokens: new Map(), renovaciones: new Map(), perfiles: new Map(), cambios: [], dispositivos: [], archivos: new Map(), seq: 0, emails: [], peticiones: [] };
+export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600, compartir = true } = {}) {
+  const bd = { usuarios: new Map(), tokens: new Map(), renovaciones: new Map(), perfiles: new Map(), cambios: [], dispositivos: [], archivos: new Map(), seq: 0, emails: [], peticiones: [],
+    espacios: new Map(), miembros: [], invitaciones: [], cambiosEspacio: [], seqE: 0 };
+  // Las mismas reglas que las funciones de la migración
+  const esMiembro = (e, u) => bd.miembros.some(m => m.espacio === e && m.user_id === u);
+  const puedeEscribir = (e, u) => bd.miembros.some(m => m.espacio === e && m.user_id === u && (m.rol === "dueno" || m.rol === "editor"));
+  const esDueno = (e, u) => !!bd.espacios.get(e) && bd.espacios.get(e).dueno === u;
+  const sha = t => crypto.createHash("sha256").update(t, "utf8").digest("hex");
+  const invitacionValida = (e, token) => bd.invitaciones.find(i => i.espacio === e && i.token_hash === sha(String(token || "")) && (!i.caduca || Date.parse(i.caduca) > Date.now()) && (i.usos_max === null || i.usos < i.usos_max));
+  const rls = (responder) => responder(403, { code: "42501", message: "new row violates row-level security policy" });
   const enchufes = new Set();           // conexiones de Realtime: {socket, userId, tema}
   let cortado = false;                  // simula una caída del servidor
 
@@ -28,6 +37,11 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600 } = 
   const avisar = fila => {
     for (const e of enchufes) if (e.userId === fila.user_id && e.tema)
       enviarWs(e.socket, { topic: e.tema, event: "postgres_changes", ref: null, payload: { data: { type: "INSERT", schema: "public", table: "cambios", record: { seq: fila.seq, dispositivo: fila.dispositivo } }, ids: [1] } });
+  };
+  // Realtime respeta la RLS: el aviso de un cambio de una rama llega a sus miembros (si se han suscrito a ella)
+  const avisarEspacio = fila => {
+    for (const e of enchufes) if (e.tema && esMiembro(fila.espacio, e.userId) && (e.espacios || []).includes(fila.espacio))
+      enviarWs(e.socket, { topic: e.tema, event: "postgres_changes", ref: null, payload: { data: { type: "INSERT", schema: "public", table: "cambios_espacio", record: { seq: fila.seq, espacio: fila.espacio, dispositivo: fila.dispositivo } }, ids: [2] } });
   };
 
   const srv = http.createServer(async (req, res) => {
@@ -115,6 +129,96 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600 } = 
       if (req.method === "DELETE") { bd.dispositivos = bd.dispositivos.filter(d => !(d.user_id === yo.id && filtro("dispositivo", d.dispositivo))); return responder(204); }
     }
 
+    // ---- Ramas compartidas (002_compartir.sql)
+    const tablaCompartir = ["/rest/v1/espacios", "/rest/v1/miembros", "/rest/v1/invitaciones", "/rest/v1/cambios_espacio", "/rest/v1/rpc/ver_invitacion", "/rest/v1/rpc/aceptar_invitacion"].includes(ruta);
+    if (tablaCompartir && !compartir) return responder(404, { code: "PGRST205", message: "Could not find the table in the schema cache" });
+    if (ruta === "/rest/v1/espacios") {
+      if (req.method === "POST") {
+        const id = cuerpo.id || crypto.randomUUID();
+        if (cuerpo.dueno && cuerpo.dueno !== yo.id) return rls(responder);
+        if (bd.espacios.has(id)) return responder(409, { code: "23505", message: "duplicate key value" });
+        bd.espacios.set(id, { id, dueno: yo.id, info: String(cuerpo.info), creado: new Date().toISOString() }); return responder(201);
+      }
+      if (req.method === "PATCH") { for (const x of bd.espacios.values()) if (x.dueno === yo.id && filtro("id", x.id)) x.info = String(cuerpo.info); return responder(204); }
+      if (req.method === "DELETE") {
+        for (const x of [...bd.espacios.values()]) if (x.dueno === yo.id && filtro("id", x.id)) {
+          bd.espacios.delete(x.id);                                      // en cascada: miembros, invitaciones y cambios
+          bd.miembros = bd.miembros.filter(m => m.espacio !== x.id); bd.invitaciones = bd.invitaciones.filter(i => i.espacio !== x.id);
+          bd.cambiosEspacio = bd.cambiosEspacio.filter(c => c.espacio !== x.id);
+        }
+        return responder(204);
+      }
+    }
+    if (ruta === "/rest/v1/miembros") {
+      const visibles = () => bd.miembros.filter(m => esMiembro(m.espacio, yo.id) && filtro("espacio", m.espacio) && filtro("user_id", m.user_id));
+      if (req.method === "GET") {
+        const conEspacio = (q.get("select") || "").includes("espacios(");
+        return responder(200, visibles().map(m => ({ ...m, ...(conEspacio ? { espacios: { dueno: bd.espacios.get(m.espacio).dueno, info: bd.espacios.get(m.espacio).info } } : {}) })));
+      }
+      if (req.method === "POST") {
+        if ((cuerpo.user_id && cuerpo.user_id !== yo.id) || cuerpo.rol !== "dueno" || !esDueno(cuerpo.espacio, yo.id)) return rls(responder);
+        bd.miembros.push({ espacio: cuerpo.espacio, user_id: yo.id, rol: "dueno", clave_envuelta: cuerpo.clave_envuelta, nombre: cuerpo.nombre || "", unido: new Date().toISOString() }); return responder(201);
+      }
+      if (req.method === "PATCH") {
+        for (const m of visibles()) {
+          if (m.user_id !== yo.id && !esDueno(m.espacio, yo.id)) continue;
+          if ("rol" in cuerpo && cuerpo.rol !== m.rol && (m.rol === "dueno" || cuerpo.rol === "dueno" || !esDueno(m.espacio, yo.id))) return responder(403, { code: "42501", message: "solo el dueño cambia los permisos" });
+          if (("clave_envuelta" in cuerpo || "nombre" in cuerpo) && m.user_id !== yo.id) return responder(403, { code: "42501", message: "solo cada miembro cambia lo suyo" });
+          Object.assign(m, cuerpo);
+        }
+        return responder(204);
+      }
+      if (req.method === "DELETE") {
+        bd.miembros = bd.miembros.filter(m => !(filtro("espacio", m.espacio) && filtro("user_id", m.user_id) &&
+          ((esDueno(m.espacio, yo.id) && m.user_id !== yo.id) || (m.user_id === yo.id && m.rol !== "dueno"))));
+        return responder(204);
+      }
+    }
+    if (ruta === "/rest/v1/invitaciones") {
+      if (req.method === "GET") return responder(200, bd.invitaciones.filter(i => esDueno(i.espacio, yo.id) && filtro("espacio", i.espacio)).map(({ token_hash, ...i }) => i));
+      if (req.method === "POST") {
+        if (!esDueno(cuerpo.espacio, yo.id) || !/^[0-9a-f]{64}$/.test(cuerpo.token_hash || "")) return rls(responder);
+        bd.invitaciones.push({ id: crypto.randomUUID(), espacio: cuerpo.espacio, rol: cuerpo.rol === "editor" ? "editor" : "lector", token_hash: cuerpo.token_hash, caduca: cuerpo.caduca || null, usos_max: cuerpo.usos_max || null, usos: 0, creado: new Date().toISOString() });
+        return responder(201);
+      }
+      if (req.method === "DELETE") { bd.invitaciones = bd.invitaciones.filter(i => !(esDueno(i.espacio, yo.id) && filtro("id", i.id))); return responder(204); }
+    }
+    if (ruta === "/rest/v1/cambios_espacio") {
+      if (req.method === "GET") {
+        const filas = bd.cambiosEspacio.filter(c => esMiembro(c.espacio, yo.id) && filtro("espacio", c.espacio) && filtro("seq", c.seq) && filtro("dispositivo", c.dispositivo)).slice(0, Number(q.get("limit")) || 1000);
+        return responder(200, filas.map(({ seq, user_id, dispositivo, registro, datos }) => ({ seq, user_id, dispositivo, registro, datos })));
+      }
+      if (req.method === "POST") {
+        const filas = [].concat(cuerpo);
+        if (filas.some(f => !puedeEscribir(f.espacio, yo.id))) return rls(responder);
+        for (const f of filas) { const fila = { seq: ++bd.seqE, espacio: f.espacio, user_id: yo.id, dispositivo: f.dispositivo, registro: f.registro, datos: f.datos, creado: new Date().toISOString() }; bd.cambiosEspacio.push(fila); avisarEspacio(fila); }
+        return responder(201);
+      }
+      return responder(403, { code: "42501", message: "permission denied for table cambios_espacio" });
+    }
+    if (ruta === "/rest/v1/rpc/ver_invitacion" && req.method === "POST") {
+      const i = invitacionValida(cuerpo.p_espacio, cuerpo.p_token);
+      return responder(200, i ? [{ info: bd.espacios.get(i.espacio).info, rol: i.rol, caduca: i.caduca }] : []);
+    }
+    if (ruta === "/rest/v1/rpc/aceptar_invitacion" && req.method === "POST") {
+      const i = invitacionValida(cuerpo.p_espacio, cuerpo.p_token);
+      if (!i) return responder(400, { code: "P0001", message: "invitacion_no_valida" });
+      const m = bd.miembros.find(m => m.espacio === i.espacio && m.user_id === yo.id);
+      let rol = i.rol;
+      if (!m) bd.miembros.push({ espacio: i.espacio, user_id: yo.id, rol, clave_envuelta: cuerpo.p_clave_envuelta, nombre: cuerpo.p_nombre, unido: new Date().toISOString() });
+      else { rol = m.rol === "lector" ? i.rol : m.rol; Object.assign(m, { rol, clave_envuelta: cuerpo.p_clave_envuelta, nombre: cuerpo.p_nombre }); }
+      i.usos++;
+      return responder(200, rol);
+    }
+    const me = ruta.match(/^\/storage\/v1\/object\/adjuntos\/espacios\/([^/]+)\/([^/]+)$/);
+    if (me) {
+      const clave = "espacios/" + me[1] + "/" + me[2];
+      if (req.method === "GET") { if (!esMiembro(me[1], yo.id)) return rls(responder); return bd.archivos.has(clave) ? responder(200, bd.archivos.get(clave), "application/octet-stream") : responder(404, { statusCode: "404", error: "not_found", message: "Object not found" }); }
+      if (!puedeEscribir(me[1], yo.id)) return rls(responder);
+      if (req.method === "POST") { if (bd.archivos.has(clave)) return responder(400, { statusCode: "409", error: "Duplicate", message: "The resource already exists" }); bd.archivos.set(clave, crudo); return responder(200, { Key: "adjuntos/" + clave }); }
+      if (req.method === "DELETE") { bd.archivos.delete(clave); return responder(200, {}); }
+    }
+
     // ---- Storage: cada persona, solo su carpeta
     const m = ruta.match(/^\/storage\/v1\/object\/adjuntos\/([^/]+)\/([^/]+)$/);
     if (m) {
@@ -154,7 +258,8 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600 } = 
         let msj; try { msj = JSON.parse(carga.toString("utf8")); } catch (err) { continue; }
         if (msj.event === "phx_join") {
           const s = bd.tokens.get(msj.payload && msj.payload.access_token);
-          if (s && s.caduca > Date.now()) { e.userId = s.userId; e.tema = msj.topic; }
+          if (s && s.caduca > Date.now()) { e.userId = s.userId; e.tema = msj.topic;
+            e.espacios = (((msj.payload.config || {}).postgres_changes) || []).filter(x => x.table === "cambios_espacio").map(x => String(x.filter || "").replace(/^espacio=eq\./, "")); }
           enviarWs(socket, { topic: msj.topic, event: "phx_reply", ref: msj.ref, payload: { status: e.userId ? "ok" : "error", response: {} } });
         } else if (msj.event === "heartbeat") enviarWs(socket, { topic: "phoenix", event: "phx_reply", ref: msj.ref, payload: { status: "ok", response: {} } });
       }
@@ -173,7 +278,7 @@ export function simuladorSupabase({ confirmarEmail = true, caducidad = 3600 } = 
       cortar(si) { cortado = si; if (si) for (const e of enchufes) e.socket.destroy(); },
       caducarSesiones() { for (const t of bd.tokens.values()) t.caduca = 0; },
       // Todo lo que el servidor ha llegado a ver, en un solo texto (para buscar si se ha escapado algo sin cifrar)
-      todoLoVisto() { return JSON.stringify([...bd.perfiles.values(), bd.cambios, bd.dispositivos]) + bd.peticiones.map(p => p.ruta + p.cuerpo).join("\n") + [...bd.archivos.values()].map(b => b.toString("latin1")).join("\n"); },
+      todoLoVisto() { return JSON.stringify([...bd.perfiles.values(), bd.cambios, bd.dispositivos, [...bd.espacios.values()], bd.miembros, bd.invitaciones, bd.cambiosEspacio]) + bd.peticiones.map(p => p.ruta + p.cuerpo).join("\n") + [...bd.archivos.values()].map(b => b.toString("latin1")).join("\n"); },
       cerrar: () => new Promise(r => { for (const e of enchufes) e.socket.destroy(); srv.closeAllConnections(); srv.close(r); }),
     });
   }));

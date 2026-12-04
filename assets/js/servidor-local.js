@@ -27,7 +27,9 @@ window.AscensoLocal=(()=>{
   const VERSION_APP=19;
   const TABLAS=["config","habitos","dias","historial","etiquetas","tareas","notas","eventos","tableros",
                 "etiquetas_tablero","listas","tarjetas","mapas","nodos","conexiones","zonas","objetivos","adjuntos",
-                "libros","lecturas","subrayados","archivos"];
+                "libros","lecturas","subrayados","archivos","montajes"];
+  // Lo que puede ir en una rama compartida (un «espacio»)
+  const TABLAS_ESPACIO=new Set(["mapas","nodos","conexiones","zonas","adjuntos"]);
   // La librería: no entra en la copia de seguridad (los archivos pesan demasiado), así que importar una copia no la toca
   const TABLAS_LIBRERIA=new Set(["libros","lecturas","subrayados","archivos"]);
   const MAX_LIBRO=300*1024*1024;         // bytes por libro en este dispositivo
@@ -65,6 +67,11 @@ window.AscensoLocal=(()=>{
   const escuchas=[];
   const canal=typeof BroadcastChannel==="function"?new BroadcastChannel("ascenso"):null;
   let ultimoMs=0, dispositivo="";
+  // Ramas compartidas que conoce este dispositivo (las pone sync.js): id → {id, rol, propio, raiz:{tipo, mapa, nodo}, titulo, color}.
+  // «propio»: la compartí yo. Cada registro de una rama lleva su «espacio» (fuera de «valores»).
+  let espacios=new Map();
+  const ajeno=e=>!!e&&espacios.has(e)&&!espacios.get(e).propio;
+  const espacioDeRegistro=(t,id)=>{ const r=mem[t].get(id); return r&&r.espacio||null; };
   // Marca de tiempo de cada cambio (ISO, UTC): nunca retrocede en este dispositivo y siempre es posterior
   // a la versión del registro que sustituye (así un cambio hecho aquí gana a lo que ya se había visto)
   function ahora(previa){
@@ -80,6 +87,7 @@ window.AscensoLocal=(()=>{
       m[r.tabla].set(r.id,r);
     }
     mem=m;
+    espacios=new Map(((await Almacen.meta("espacios"))||[]).map(e=>[e.id,e]));
     if(!dispositivo){
       dispositivo=await Almacen.meta("dispositivo");
       if(!dispositivo){ dispositivo=idAleatorio(); await Almacen.ponerMeta("dispositivo",dispositivo); }
@@ -126,19 +134,67 @@ window.AscensoLocal=(()=>{
     borrar(t,id){ this.cambios.set(this._k(t,id),{tabla:t,id,borrado:true,valores:null}); }
   }
 
+  // A qué rama compartida pertenece cada nodo, área, hilo y mapa tal como quedarán tras la operación:
+  // la raíz de una rama y lo que cuelga de ella; todo un mapa compartido entero; lo recibido de otros, en su rama.
+  // Devuelve un Map «tabla\0id» → espacio (o null), o null si no hay ramas de las que ocuparse.
+  function calcularEspacios(op){
+    let hay=espacios.size>0;
+    if(!hay) for(const t of TABLAS_ESPACIO){ for(const r of mem[t].values()) if(r.espacio){ hay=true; break; } if(hay) break; }
+    if(!hay) return null;
+    const raizDe=new Map(), mapaDe=new Map();
+    for(const e of espacios.values()){ if(e.raiz.tipo==="nodo") raizDe.set(e.raiz.nodo,e.id); else mapaDe.set(e.raiz.mapa,e.id); }
+    const nodos=op.todos("nodos"), memo=new Map(), out=new Map();
+    const deOtro=id=>{ const e=espacioDeRegistro("nodos",id); return ajeno(e)?e:null; };
+    const esp=(id,prof)=>{
+      if(memo.has(id)) return memo.get(id);
+      const v=nodos.get(id); let r;
+      if(raizDe.has(id)) r=raizDe.get(id);
+      else if(!v||deOtro(id)) r=deOtro(id);
+      else if(v.parent&&prof<500) r=esp(v.parent,prof+1);
+      else r=mapaDe.get(v.map)||null;
+      memo.set(id,r); return r;
+    };
+    for(const id of nodos.keys()) out.set("nodos\u0000"+id,esp(id,0));
+    for(const [id,z] of op.todos("zonas")) out.set("zonas\u0000"+id,z.parent?esp(z.parent,0):mapaDe.get(z.map)||null);
+    for(const [id,c] of op.todos("conexiones")){ const a=esp(c.a,0); out.set("conexiones\u0000"+id,a&&a===esp(c.b,0)?a:null); }
+    for(const id of op.todos("mapas").keys()) out.set("mapas\u0000"+id,mapaDe.get(id)||null);
+    return out;
+  }
+
   async function confirmar(op){
-    const regs=[];
+    const regs=[], esp=calcularEspacios(op), bajas=[];
+    const espacioPara=(t,id,prev)=>{
+      if(t==="adjuntos") return prev&&prev.espacio||null;            // las imágenes de otros siguen siendo suyas
+      if(!esp||!TABLAS_ESPACIO.has(t)) return null;
+      const k=t+"\u0000"+id; return esp.has(k)?esp.get(k):prev&&prev.espacio||null;
+    };
     for(const c of op.cambios.values()){
-      const prev=mem[c.tabla].get(c.id);
+      const prev=mem[c.tabla].get(c.id), e=c.borrado?(prev&&prev.espacio||null):espacioPara(c.tabla,c.id,prev);
       if(c.borrado){ if(!prev||prev.borrado) continue; }
-      else if(prev&&!prev.borrado&&JSON.stringify(prev.valores)===JSON.stringify(c.valores)&&!op.blobs.has(c.id)) continue;
-      regs.push({tabla:c.tabla,id:c.id,actualizado:ahora(prev&&prev.actualizado),borrado:c.borrado,valores:c.valores,dispositivo});
+      else if(prev&&!prev.borrado&&(prev.espacio||null)===e&&JSON.stringify(prev.valores)===JSON.stringify(c.valores)&&!op.blobs.has(c.id)) continue;
+      regs.push({tabla:c.tabla,id:c.id,actualizado:ahora(prev&&prev.actualizado),borrado:c.borrado,valores:c.valores,dispositivo,espacio:e});
+    }
+    // Lo que entra en una rama o sale de ella sin haber cambiado (al compartir, al mover un nodo con todo lo suyo…)
+    if(esp) for(const [k,e] of esp){
+      if(op.cambios.has(k)) continue;
+      const [t,id]=k.split("\u0000"), prev=mem[t].get(id);
+      if(prev&&!prev.borrado&&(prev.espacio||null)!==e) regs.push({...prev,actualizado:ahora(prev.actualizado),dispositivo,espacio:e});
+    }
+    // Al salir de una rama, en esa rama queda borrado (si es mía y sigue compartida)
+    for(const r of regs){
+      const prev=mem[r.tabla].get(r.id), antes=prev&&prev.espacio;
+      if(antes&&antes!==r.espacio&&espacios.has(antes)&&espacios.get(antes).propio) bajas.push({espacio:antes,tabla:r.tabla,id:r.id,actualizado:r.actualizado});
     }
     if(!regs.length) return [];
-    await Almacen.tx(["registros","pendientes","adjuntos"],"readwrite",s=>{
+    for(const r of regs) if(!r.espacio) delete r.espacio;
+    await Almacen.tx(["registros","pendientes","adjuntos","meta"],"readwrite",async s=>{
+      if(bajas.length){
+        const m=await Almacen.pedir(s.meta.get("bajas_espacio"));
+        s.meta.put({clave:"bajas_espacio",valor:[...((m&&m.valor)||[]),...bajas]});
+      }
       for(const r of regs){
         s.registros.put(r);
-        s.pendientes.put({tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado,datos:r.valores});
+        s.pendientes.put({tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado,datos:r.valores,...(r.espacio?{espacio:r.espacio}:{})});
         if(r.tabla==="adjuntos"||r.tabla==="archivos"){
           if(r.borrado) s.adjuntos.delete(r.id);
           else if(op.blobs.has(r.id)) s.adjuntos.put({id:r.id,tipo:r.valores.t,datos:op.blobs.get(r.id)});
@@ -196,34 +252,85 @@ window.AscensoLocal=(()=>{
     const tarjetas={};
     for(const [id,v] of vivos("tarjetas")) if(listas[v.list]) tarjetas[id]={list:v.list,title:v.title,desc:v.desc,prio:v.prio,due:v.due||"",
       labels:(v.labels||[]).filter(e=>idsEtiquetasTab.has(e)),check:(v.check||[]).map(p=>({id:p.id,t:p.t,d:!!p.d})),order:v.order,created:v.created,archived:v.archived||null};
-    // Mapas
+    // Mapas (y las ramas que otros me han compartido, que se ven como un mapa propio o colocadas dentro de otro)
     const mapasT=vivos("mapas"), mapas={};
     for(const [id,v] of mapasT) mapas[id]={title:v.title,color:v.color,fav:!!v.fav,order:v.order,notes:v.notes,mode:v.mode||"",created:v.created};
+    const pr=proyeccion(mapasT);
+    for(const [id,m] of pr.virtuales) mapas[id]=m;
     const nodosT=vivos("nodos"), nodos={}, visible=new Map();
+    const padreDe=id=>pr.raices.has(id)?null:nodosT.get(id).parent;
     const seVe=(id,camino)=>{
       if(visible.has(id)) return visible.get(id);
       const n=nodosT.get(id);
-      let ok=!!n&&mapasT.has(n.map);
-      if(ok&&n.parent) ok=!camino.has(id)&&seVe(n.parent,new Set(camino).add(id));
+      let ok=!!n&&(mapasT.has(n.map)||pr.virtuales.has(n.map));
+      if(ok&&padreDe(id)) ok=!camino.has(id)&&seVe(padreDe(id),new Set(camino).add(id));
       visible.set(id,ok); return ok;
     };
-    for(const [id,v] of nodosT) if(seVe(id,new Set())) nodos[id]={map:v.map,parent:v.parent||null,title:v.title,color:v.color||"",x:v.x,y:v.y,notes:v.notes,mode:v.mode||"",created:v.created};
+    for(const [id,v] of nodosT) if(seVe(id,new Set())){
+      nodos[id]={map:v.map,parent:padreDe(id)||null,title:v.title,color:v.color||"",x:v.x,y:v.y,notes:v.notes,mode:v.mode||"",created:v.created};
+      const e=espacioDeRegistro("nodos",id); if(e) nodos[id].esp=e;
+    }
+    // Raíces de ramas recibidas: su sitio es el que le da quien la recibe (sin colocar, arriba del todo de su mapa)
+    for(const [id,e] of pr.raices) if(nodos[id]){
+      const m=pr.montajes.get(e);
+      if(m&&m.x!==null&&m.y!==null){ nodos[id].x=m.x; nodos[id].y=m.y; }
+      if(m&&m.colocada){ nodos[id].parent=m.padre||null; }
+    }
+    // Ramas colocadas dentro de otro mapa: sus nodos aparecen en ese mapa
+    for(const n of Object.values(nodos)) if(n.esp&&pr.colocadas.has(n.esp)) n.map=pr.colocadas.get(n.esp);
+    for(const [id,m] of pr.virtuales) if(!Object.values(nodos).some(n=>n.map===id)&&pr.soloColocadas.has(id)) delete mapas[id];
+    for(const [id,v] of mapasT){ const e=espacioDeRegistro("mapas",id); if(e&&mapas[id]) mapas[id].esp=e; }
     const conexiones={};
     for(const [id,v] of vivos("conexiones")) if(nodos[v.a]&&nodos[v.b]) conexiones[id]={a:v.a,b:v.b};
     const objetivos={};
     for(const [id,v] of vivos("objetivos")) objetivos[id]={titulo:v.titulo,tipo:v.tipo,ref:v.ref||null,meta:v.meta,desde:v.desde,hasta:v.hasta,archivado:!!v.archivado,creado:v.creado};
     // Áreas de color de los mapas: las de un mapa o un nivel que ya no existe no se muestran
     const zonas={};
-    for(const [id,v] of vivos("zonas")) if(mapas[v.map]&&(!v.parent||nodos[v.parent]))
+    for(const [id,v] of vivos("zonas")) if(mapas[v.map]&&(!v.parent||nodos[v.parent])){
       zonas[id]={map:v.map,parent:v.parent||null,title:v.title,shape:v.shape,x:v.x,y:v.y,w:v.w,h:v.h,color:v.color,locked:!!v.locked,order:v.order,created:v.created};
+      const e=espacioDeRegistro("zonas",id); if(e){ zonas[id].esp=e; if(pr.colocadas.has(e)) zonas[id].map=pr.colocadas.get(e); }
+    }
     const adjuntos={}; for(const [id,v] of vivos("adjuntos")) adjuntos[id]={t:v.t,w:v.w,h:v.h};
     const hay=o=>Object.keys(o).length>0;
     const vacia=!hay(config)&&!habitos.length&&!hay(dias)&&!hay(historial)&&!hay(etiquetas)&&!hay(tareas)&&!hay(notas)&&!hay(eventos)&&!hay(tableros)&&!hay(mapas);
     const nada=v=>v===undefined?null:v;
-    return {plan:nada(config.plan),planes:nada(config.planes),thr:nada(config.thr),tipos:nada(config.tipos),perfil:nada(config.perfil),habits:habitos,days:dias,hist:historial,tags:etiquetas,tasks:tareas,
+    const out={plan:nada(config.plan),planes:nada(config.planes),thr:nada(config.thr),tipos:nada(config.tipos),perfil:nada(config.perfil),habits:habitos,days:dias,hist:historial,tags:etiquetas,tasks:tareas,
       notes:notas,events:eventos,boards:tableros,blabels:etiquetasTab,blists:listas,cards:tarjetas,maps:mapas,mnodes:nodos,mlinks:conexiones,mzones:zonas,objetivos,
       att:adjuntos,vacia,version:VERSION_APP};
+    // Solo con ramas compartidas (la versión clásica no las tiene)
+    if(espacios.size) out.espacios=[...espacios.values()].map(e=>{ const m=pr.montajes.get(e.id);
+      return {id:e.id,rol:e.rol,propio:!!e.propio,raiz:{...e.raiz},titulo:e.titulo||"",colocada:m&&m.colocada?{mapa:m.mapa,padre:m.padre||null}:null}; });
+    return out;
   }
+
+  // Cómo se ven las ramas que otros me han compartido. La raíz de una rama de un nodo no tiene padre aquí (su padre
+  // es de otra persona): se ve arriba del todo de un mapa con el id del mapa original (un mapa «virtual» si no tengo
+  // uno propio con ese id, con el título de la rama), o colocada dentro de otro mapa mío según su «montaje».
+  function proyeccion(mapasT){
+    const virtuales=new Map(), raices=new Map(), montajes=new Map(), colocadas=new Map(), soloColocadas=new Set(), usados=new Set();
+    if(!espacios.size) return {virtuales,raices,montajes,colocadas,soloColocadas};
+    const nodosVivos=id=>{ const r=mem.nodos.get(id); return r&&!r.borrado?r.valores:null; };
+    for(const e of espacios.values()){
+      const mr=mem.montajes.get(e.id), m=mr&&!mr.borrado?{...mr.valores}:null;
+      if(m){
+        // Colocada: el mapa y el nodo padre (si lo hay) deben seguir existiendo y ser míos
+        const padre=m.padre?nodosVivos(m.padre):null;
+        m.colocada=!!m.mapa&&mapasT.has(m.mapa)&&!espacioDeRegistro("mapas",m.mapa)&&(!m.padre||(!!padre&&padre.map===m.mapa&&!ajeno(espacioDeRegistro("nodos",m.padre))));
+        montajes.set(e.id,m);
+      }
+      if(e.propio||e.raiz.tipo!=="nodo") continue;
+      raices.set(e.raiz.nodo,e.id);
+      if(m&&m.colocada){ colocadas.set(e.id,m.mapa); if(!usados.has(e.raiz.mapa)) soloColocadas.add(e.raiz.mapa); }
+      else { usados.add(e.raiz.mapa); soloColocadas.delete(e.raiz.mapa); }
+      if(!mapasT.has(e.raiz.mapa)&&!virtuales.has(e.raiz.mapa))
+        virtuales.set(e.raiz.mapa,{title:cortar(String(e.titulo||"Rama compartida"),80),color:COLOR_RE.test(e.color||"")?e.color.toUpperCase():"#2E86AB",
+          fav:false,order:1000,notes:"",mode:"",created:""});
+    }
+    return {virtuales,raices,montajes,colocadas,soloColocadas};
+  }
+  // ¿Existe el mapa? (también el de una rama que me han compartido, aunque no tenga uno propio con ese id)
+  const mapaExiste=(op,mid)=>!!op.leer("mapas",mid)||[...espacios.values()].some(e=>!e.propio&&e.raiz.mapa===mid);
+  const raizAjena=id=>{ for(const e of espacios.values()) if(!e.propio&&e.raiz.tipo==="nodo"&&e.raiz.nodo===id) return e; return null; };
 
   // ---------------------------------------------------------------- validación y guardado
   function validarPlan(plan){
@@ -494,8 +601,26 @@ window.AscensoLocal=(()=>{
   function guardarNodo(op,nid,d){
     nid=comprobarId(nid,"nodo");
     if(!esDic(d)) mal("nodo no válido");
-    const mapa=comprobarId(d.map,"mapa");
+    let mapa=comprobarId(d.map,"mapa");
     let padre=d.parent;
+    // Un nodo de una rama colocada en otro mapa se ve en ese mapa, pero sigue siendo del mapa de su rama
+    const anterior=op.leer("nodos",nid), raiz=raizAjena(nid);
+    if(anterior&&ajeno(espacioDeRegistro("nodos",nid))) mapa=anterior.map;
+    else if(padre&&ID_RE.test(String(padre))&&ajeno(espacioDeRegistro("nodos",String(padre)))){ const f=op.leer("nodos",String(padre)); if(f) mapa=f.map; }
+    if(raiz&&anterior){
+      // La raíz de una rama recibida: su padre es de otra persona y su sitio, mío (en el montaje)
+      const x=realONada(d.x), y=realONada(d.y);
+      if(x!==null&&y!==null&&(x!==anterior.x||y!==anterior.y)){
+        const m=op.leer("montajes",raiz.id)||{mapa:null,padre:null};
+        op.poner("montajes",raiz.id,{mapa:m.mapa||null,padre:m.padre||null,x,y});
+      }
+      d={...d,x:anterior.x,y:anterior.y};
+      padre=anterior.parent||null;
+      if(padre){ const titulo=cortar(texto(d.title).trim(),120); if(!titulo) mal("el nodo necesita un título");
+        const color=texto(d.color); if(color&&!COLOR_RE.test(color)) mal("color no válido");
+        op.poner("nodos",nid,{...anterior,title:titulo,color:color.toUpperCase(),notes:cortar(texto(d.notes),LIMITE_LIBRETA),mode:modoLibreta(d)});
+        return; }
+    }
     if(padre){
       padre=comprobarId(padre,"nodo");
       const fila=op.leer("nodos",padre);
@@ -506,7 +631,7 @@ window.AscensoLocal=(()=>{
     const color=texto(d.color);
     if(color&&!COLOR_RE.test(color)) mal("color no válido");
     const x=realONada(d.x), y=realONada(d.y);
-    if(!op.leer("mapas",mapa)) errorBD();
+    if(!mapaExiste(op,mapa)) errorBD();
     const prev=op.leer("nodos",nid);
     op.poner("nodos",nid,{map:mapa,parent:padre,title:titulo,color:color.toUpperCase(),x,y,
       notes:cortar(texto(d.notes),LIMITE_LIBRETA),mode:modoLibreta(d),created:prev?prev.created:cortar(texto(d.created),40)});
@@ -547,9 +672,13 @@ window.AscensoLocal=(()=>{
   function guardarZona(op,zid,d){
     zid=comprobarId(zid,"área");
     if(!esDic(d)) mal("área no válida");
-    const mapa=comprobarId(d.map,"mapa");
-    if(!op.leer("mapas",mapa)) mal("el mapa no existe");
+    let mapa=comprobarId(d.map,"mapa");
     let padre=d.parent;
+    // Dentro de una rama colocada en otro mapa: el mapa es el de la rama
+    const anterior=op.leer("zonas",zid);
+    if(anterior&&ajeno(espacioDeRegistro("zonas",zid))) mapa=anterior.map;
+    else if(padre&&ID_RE.test(String(padre))&&ajeno(espacioDeRegistro("nodos",String(padre)))){ const f=op.leer("nodos",String(padre)); if(f) mapa=f.map; }
+    if(!mapaExiste(op,mapa)) mal("el mapa no existe");
     if(padre){
       padre=comprobarId(padre,"nodo");
       const fila=op.leer("nodos",padre);
@@ -618,6 +747,7 @@ window.AscensoLocal=(()=>{
       let cambia=false;
       for(const [id,r] of mem.adjuntos){
         if(r.borrado){ if(huerfanos[id]){ delete huerfanos[id]; cambia=true; } continue; }
+        if(r.espacio) continue;                                   // las de una rama compartida las cuida quien las subió
         const usada=libretas.some(n=>n.includes("imagen:"+id+")")||n.includes("imagen:"+id+"|"));
         if(usada&&huerfanos[id]){ delete huerfanos[id]; cambia=true; }
         else if(!usada&&!huerfanos[id]){ huerfanos[id]=hoy; cambia=true; }
@@ -638,15 +768,19 @@ window.AscensoLocal=(()=>{
     id=comprobarId(id,"lista"); op.borrar("listas",id);
     for(const [cid,c] of op.todos("tarjetas")) if(c.list===id) op.borrar("tarjetas",cid);
   }
+  // Lo que otros me han compartido no se borra desde aquí (se sale de la rama)
   function borrarMapa(op,id){
-    id=comprobarId(id,"mapa"); op.borrar("mapas",id);
+    id=comprobarId(id,"mapa");
+    if(ajeno(espacioDeRegistro("mapas",id))) mal("este mapa es compartido: para quitarlo, sal de él");
+    op.borrar("mapas",id);
     const fuera=new Set();
-    for(const [nid,n] of op.todos("nodos")) if(n.map===id){ op.borrar("nodos",nid); fuera.add(nid); }
+    for(const [nid,n] of op.todos("nodos")) if(n.map===id&&!ajeno(espacioDeRegistro("nodos",nid))){ op.borrar("nodos",nid); fuera.add(nid); }
     for(const [cid,c] of op.todos("conexiones")) if(fuera.has(c.a)||fuera.has(c.b)) op.borrar("conexiones",cid);
-    for(const [zid,z] of op.todos("zonas")) if(z.map===id) op.borrar("zonas",zid);
+    for(const [zid,z] of op.todos("zonas")) if(z.map===id&&!ajeno(espacioDeRegistro("zonas",zid))) op.borrar("zonas",zid);
   }
   function borrarNodo(op,id){
     id=comprobarId(id,"nodo");
+    if(raizAjena(id)) mal("es la raíz de una rama compartida: para quitarla, sal de ella");
     const nodos=op.todos("nodos"), fuera=new Set([id]);
     for(let crece=true;crece;){ crece=false; for(const [nid,n] of nodos) if(n.parent&&fuera.has(n.parent)&&!fuera.has(nid)){ fuera.add(nid); crece=true; } }
     for(const nid of fuera) op.borrar("nodos",nid);
@@ -654,6 +788,17 @@ window.AscensoLocal=(()=>{
     for(const [zid,z] of op.todos("zonas")) if(z.parent&&fuera.has(z.parent)) op.borrar("zonas",zid);
   }
   const borrarSimple=(tabla,que)=>(op,id)=>op.borrar(tabla,comprobarId(id,que));
+
+  // Dónde veo una rama que me han compartido: colocada dentro de un mapa mío (y bajo un nodo, si se elige) y
+  // dónde está su raíz. Es mío: va a mi cuenta, no a la rama.
+  function guardarMontaje(op,eid,d){
+    eid=comprobarId(eid,"rama");
+    if(!esDic(d)) mal("montaje no válido");
+    const mapa=d.mapa?comprobarId(d.mapa,"mapa"):null, padre=d.padre?comprobarId(d.padre,"nodo"):null;
+    if(mapa&&(!op.leer("mapas",mapa)||espacioDeRegistro("mapas",mapa))) mal("el mapa no existe");
+    if(padre){ const f=op.leer("nodos",padre); if(!mapa||!f||f.map!==mapa||ajeno(espacioDeRegistro("nodos",padre))) mal("el nodo no es de este mapa"); }
+    op.poner("montajes",eid,{mapa,padre,x:realONada(d.x),y:realONada(d.y)});
+  }
 
   // ---- librería: libros, por dónde va la lectura y subrayados ----
   const fechaISO=(v,defecto)=>{ const t=texto(v); return t&&!Number.isNaN(Date.parse(t))?new Date(Date.parse(t)).toISOString():defecto; };
@@ -752,6 +897,7 @@ window.AscensoLocal=(()=>{
     "conexiones/":[guardarConexion,borrarSimple("conexiones","conexión")],
     "zonas/":[guardarZona,borrarSimple("zonas","área")],
     "objetivos/":[guardarObjetivo,borrarSimple("objetivos","objetivo")],
+    "montajes/":[guardarMontaje,borrarSimple("montajes","rama")],
     "libros/":[guardarLibro,borrarLibro],
     "lecturas/":[guardarLectura,borrarSimple("lecturas","libro")],
     "subrayados/":[guardarSubrayado,borrarSimple("subrayados","subrayado")],
@@ -761,7 +907,7 @@ window.AscensoLocal=(()=>{
   function importar(op,estado){
     if(!esDic(estado)||!esDic(estado.days)) mal("copia no válida");
     // Se sustituye todo menos las imágenes, igual que en el servidor
-    for(const t of TABLAS) if(t!=="adjuntos"&&!TABLAS_LIBRERIA.has(t)) for(const id of op.todos(t).keys()) op.borrar(t,id);
+    for(const t of TABLAS) if(t!=="adjuntos"&&!TABLAS_LIBRERIA.has(t)) for(const id of op.todos(t).keys()) if(!ajeno(espacioDeRegistro(t,id))) op.borrar(t,id);
     const config={}; for(const k of ["plan","planes","thr","tipos","perfil"]) if(estado[k]!==null&&estado[k]!==undefined) config[k]=estado[k];
     guardarConfig(op,config);
     guardarHabitos(op,estado.habits||[]);
@@ -824,6 +970,28 @@ window.AscensoLocal=(()=>{
   const registroValido=r=>esDic(r)&&TABLAS.includes(r.tabla)&&typeof r.id==="string"&&r.id.length>0&&r.id.length<=40
     &&typeof r.actualizado==="string"&&!Number.isNaN(Date.parse(r.actualizado))&&(r.borrado===true||esDic(r.valores));
 
+  // Un cambio que llega por una rama compartida (r.deEspacio): solo puede tocar lo de esa rama, y solo lo que
+  // la rama permite. Lo que no cuadra se ignora (devuelve null); la raíz solo la mueve o la borra quien compartió.
+  function filtrarDeEspacio(r,local){
+    const e=espacios.get(r.deEspacio);
+    if(!e||!TABLAS_ESPACIO.has(r.tabla)) return null;
+    if(local&&(local.espacio||null)!==r.deEspacio) return null;               // no pisar nada de fuera de la rama
+    if(r.tabla==="adjuntos"&&r.borrado) return null;                             // una imagen no se borra a los demás
+    if(!r.borrado){
+      if(r.tabla==="mapas"&&!(e.raiz.tipo==="mapa"&&e.raiz.mapa===r.id)) return null;
+      if((r.tabla==="nodos"||r.tabla==="zonas")&&r.valores.map!==e.raiz.mapa) return null;
+      if(r.tabla==="nodos"&&r.valores.parent&&r.id!==e.raiz.nodo){
+        const p=mem.nodos.get(String(r.valores.parent));
+        if(p&&(p.espacio||null)!==r.deEspacio) return null;                       // sacar un nodo de la rama, no
+      }
+    }
+    const esRaiz=(r.tabla==="nodos"&&r.id===e.raiz.nodo)||(r.tabla==="mapas"&&e.raiz.tipo==="mapa"&&r.id===e.raiz.mapa);
+    if(esRaiz&&!r.deDueno){
+      if(r.borrado) return null;
+      if(r.tabla==="nodos"&&local&&!local.borrado) return {...r,valores:{...r.valores,parent:local.valores.parent,x:local.valores.x,y:local.valores.y}};
+    }
+    return r;
+  }
   // Aplica cambios llegados de otros dispositivos, sin volver a apuntarlos como pendientes.
   // «meta» son ajustes que se guardan en la misma transacción (por ejemplo, el último cambio recibido).
   function aplicarRemotos(remotos,meta){
@@ -831,10 +999,14 @@ window.AscensoLocal=(()=>{
       await preparar();
       const pendientes=new Map((await Almacen.todos("pendientes")).map(p=>[p.tabla+"\u0000"+p.id,p]));
       const ganan=new Map(), reafirmar=new Map();
-      for(const r of remotos){
-        if(!registroValido(r)) continue;
-        const k=r.tabla+"\u0000"+r.id, local=ganan.get(k)||mem[r.tabla].get(r.id);
+      for(const r0 of remotos){
+        if(!registroValido(r0)) continue;
+        const k=r0.tabla+"\u0000"+r0.id, local=ganan.get(k)||mem[r0.tabla].get(r0.id);
+        const r=r0.deEspacio?filtrarDeEspacio(r0,local):r0;
+        if(!r) continue;
         const reg={tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado===true,valores:r.borrado===true?null:r.valores,dispositivo:String(r.dispositivo||"")};
+        const e=r.deEspacio||(typeof r.espacio==="string"&&ID_RE.test(r.espacio)?r.espacio:null);
+        if(e&&TABLAS_ESPACIO.has(r.tabla)) reg.espacio=e;
         if(gana(reg,local)){ ganan.set(k,reg); reafirmar.delete(k); }
         // Lo de aquí es más reciente y ya se había enviado: se vuelve a enviar, para que lo último que tenga la cuenta sea lo que vale
         else if(local&&(local.dispositivo||dispositivo)===dispositivo&&!pendientes.has(k)&&(local.actualizado!==reg.actualizado||local.dispositivo!==reg.dispositivo)) reafirmar.set(k,local);
@@ -845,7 +1017,7 @@ window.AscensoLocal=(()=>{
           if(pendientes.has(k)) s.pendientes.delete([r.tabla,r.id]);          // el cambio local pendiente ha perdido
           if((r.tabla==="adjuntos"||r.tabla==="archivos")&&r.borrado) s.adjuntos.delete(r.id);
         }
-        for(const r of reafirmar.values()) s.pendientes.put({tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado,datos:r.valores});
+        for(const r of reafirmar.values()) s.pendientes.put({tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado,datos:r.valores,...(r.espacio?{espacio:r.espacio}:{})});
         for(const [clave,valor] of Object.entries(meta||{})) s.meta.put({clave,valor});
       });
       for(const r of ganan.values()){
@@ -860,11 +1032,42 @@ window.AscensoLocal=(()=>{
       return {aplicados:ganan.size,reenviar:reafirmar.size};
     });
   }
+  // Las ramas compartidas de esta cuenta (las da sync.js al leerlas de la cuenta). Si una rama que me habían
+  // compartido ya no está (me han quitado o se ha dejado de compartir), su contenido se borra de este dispositivo
+  // sin avisar a nadie. Si era mía, lo suyo vuelve a ser solo mío. Devuelve true si algo ha cambiado.
+  const ponerEspacios=lista=>encolar(async()=>{
+    await preparar();
+    const limpia=(lista||[]).filter(e=>esDic(e)&&ID_RE.test(String(e.id))&&esDic(e.raiz)&&ID_RE.test(String(e.raiz.mapa))&&(e.raiz.tipo==="mapa"||(e.raiz.tipo==="nodo"&&ID_RE.test(String(e.raiz.nodo)))))
+      .map(e=>({id:String(e.id),rol:["dueno","editor","lector"].includes(e.rol)?e.rol:"lector",propio:e.propio===true,
+        raiz:e.raiz.tipo==="nodo"?{tipo:"nodo",mapa:String(e.raiz.mapa),nodo:String(e.raiz.nodo)}:{tipo:"mapa",mapa:String(e.raiz.mapa)},
+        titulo:cortar(texto(e.titulo),120),color:COLOR_RE.test(texto(e.color))?texto(e.color).toUpperCase():"",de:cortar(texto(e.de),60)}))
+      .sort((a,b)=>a.id<b.id?-1:1);
+    const antes=espacios;
+    if(JSON.stringify([...antes.values()])===JSON.stringify(limpia)) return false;
+    const fuera=[...antes.values()].filter(e=>!e.propio&&!limpia.some(x=>x.id===e.id)).map(e=>e.id);
+    espacios=new Map(limpia.map(e=>[e.id,e]));
+    await Almacen.ponerMeta("espacios",limpia);
+    if(fuera.length){
+      const quitar=[];
+      for(const t of TABLAS_ESPACIO) for(const r of mem[t].values()) if(r.espacio&&fuera.includes(r.espacio)) quitar.push(r);
+      await Almacen.tx(["registros","pendientes","adjuntos"],"readwrite",s=>{
+        for(const r of quitar){ s.registros.delete([r.tabla,r.id]); s.pendientes.delete([r.tabla,r.id]); if(r.tabla==="adjuntos") s.adjuntos.delete(r.id); }
+      });
+      for(const r of quitar) mem[r.tabla].delete(r.id);
+    }
+    // Lo que entra o sale de una rama por el cambio
+    await confirmar(new Operacion());
+    if(canal) canal.postMessage({tipo:"cambio"});
+    document.dispatchEvent(new CustomEvent("ascenso:datos-externos"));
+    return true;
+  });
+  // Un registro tal como está aquí (para que sync.js suba a una rama las imágenes que usan sus libretas)
+  const registro=(tabla,id)=>encolar(async()=>{ await preparar(); const r=mem[tabla]&&mem[tabla].get(id); return r?JSON.parse(JSON.stringify(r)):null; });
   // Apunta todo lo que hay en este dispositivo como pendiente de enviar (al unirlo a una cuenta)
   const encolarTodo=()=>encolar(async()=>{
     await preparar();
     await Almacen.tx(["pendientes"],"readwrite",s=>{
-      for(const t of TABLAS) for(const r of mem[t].values()) s.pendientes.put({tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado,datos:r.valores});
+      for(const t of TABLAS) for(const r of mem[t].values()) s.pendientes.put({tabla:r.tabla,id:r.id,actualizado:r.actualizado,borrado:r.borrado,datos:r.valores,...(r.espacio?{espacio:r.espacio}:{})});
     });
   });
   // Borra los datos de este dispositivo (no la cuenta ni el identificador del dispositivo)
@@ -872,7 +1075,9 @@ window.AscensoLocal=(()=>{
     await preparar();
     await Almacen.tx(["registros","pendientes","adjuntos","meta"],"readwrite",s=>{
       s.registros.clear(); s.pendientes.clear(); s.adjuntos.clear(); s.meta.delete("huerfanos"); s.meta.delete("semilla");
+      s.meta.delete("espacios"); s.meta.delete("bajas_espacio");
     });
+    espacios=new Map();
     for(const u of urls.values()) URL.revokeObjectURL(u); urls.clear();
     for(const t of TABLAS) mem[t]=new Map();
     if(canal) canal.postMessage({tipo:"cambio"});
@@ -935,7 +1140,8 @@ window.AscensoLocal=(()=>{
     // Para la sincronización con la cuenta (sync.js)
     alCambiar:f=>{ escuchas.push(f); },
     dispositivo:()=>preparar().then(()=>dispositivo),
-    aplicarRemotos, encolarTodo, vaciarDatos, marcarSemilla, hayDatosPropios, guardarBlob, faltanEnDispositivo,
+    aplicarRemotos, encolarTodo, vaciarDatos, ponerEspacios, registro,
+    espacios:()=>encolar(async()=>{ await preparar(); return JSON.parse(JSON.stringify([...espacios.values()])); }), marcarSemilla, hayDatosPropios, guardarBlob, faltanEnDispositivo,
     alFaltarAdjunto:f=>{ alFaltar=f; },
     // Para la librería (libreria.js)
     guardarArchivo, leerArchivo,

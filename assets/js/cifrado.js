@@ -80,6 +80,20 @@ window.AscensoCifrado=(()=>{
   async function cifrarArchivo(claves,buffer){ const c=await cifrarBytes(claves.cifrado,buffer); const u=new Uint8Array(12+c.datos.length); u.set(c.iv); u.set(c.datos,12); return u; }
   async function descifrarArchivo(claves,buffer){ const u=new Uint8Array(buffer); return cs.decrypt({name:"AES-GCM",iv:u.subarray(0,12)},claves.cifrado,u.subarray(12)); }
 
+  // ---- ramas compartidas ----
+  // Cada rama tiene su clave (aleatoria, 256 bits, como la de datos) y de ella salen sus claves de cifrado y de
+  // etiquetas con la misma construcción. Cada miembro la guarda envuelta con SU clave de datos; quien recibe una
+  // invitación la lleva en el enlace, junto a un secreto del que el servidor solo guarda el hash.
+  const envolverConDatos=(claves,bruta)=>cifrarTexto(claves.cifrado,"espacio:"+aB64u(bruta));
+  async function desenvolverConDatos(claves,sobre){
+    const t=await descifrarTexto(claves.cifrado,sobre);
+    if(!t.startsWith("espacio:")) throw new Error("clave de rama no válida");
+    const b=deB64u(t.slice(8)); if(b.length!==32) throw new Error("clave de rama no válida"); return b;
+  }
+  const secreto=()=>aB64u(crypto.getRandomValues(new Uint8Array(24)));
+  const hashHex=async t=>[...new Uint8Array(await cs.digest("SHA-256",cod.encode(t)))].map(b=>b.toString(16).padStart(2,"0")).join("");
+
   return {VERSION, normalizarEmail, derivar, nuevaClaveDeDatos, clavesDeDatos, envolver, desenvolver,
-          nuevaClaveRecuperacion, envoltorioDeRecuperacion, etiqueta, cifrar, descifrar, cifrarArchivo, descifrarArchivo};
+          nuevaClaveRecuperacion, envoltorioDeRecuperacion, etiqueta, cifrar, descifrar, cifrarArchivo, descifrarArchivo,
+          envolverConDatos, desenvolverConDatos, secreto, hashHex, aB64u, deB64u};
 })();

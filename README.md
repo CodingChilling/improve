@@ -104,6 +104,17 @@ el sistema). En el móvil se abre el panel de compartir; en el ordenador se desc
 Es una copia: no cambia si luego editas el mapa. El archivo no lleva ningún script y su CSP no le deja cargar nada
 de fuera.
 
+**Colaborar en una rama** (con cuenta). Una rama compartida (o un mapa entero, si se comparte desde el ⋯ del mapa)
+la ven y, si tienen permiso, la editan otras cuentas de Ascenso a la vez. Quien la recibe la ve como un mapa suyo,
+solo con esa rama (nada de lo que hay alrededor), y puede colocarla dentro de otro mapa suyo, bajo el nodo que
+quiera; lo que cree dentro sigue siendo de la rama. Con **«Puede editar»** se puede hacer todo dentro de la rama
+salvo mover o borrar su raíz o sacar nodos de ella; con **«Solo lectura»**, nada, y eso lo impone el servidor.
+Quien comparte puede sacar un nodo de la rama (deja de verse para los demás), quitar a alguien (ya no recibe nada
+nuevo; lo que ya tenía en su dispositivo se le borra la próxima vez que se conecte) o dejar de compartir.
+Cada rama tiene **su propia clave**, que el servidor nunca ve: viaja en el enlace de invitación, detrás de «#»
+(esa parte de una dirección no se envía a ningún servidor), y cada miembro la guarda cifrada con su propia clave.
+El servidor solo ve quién está en cada rama, con qué permiso, y contenido cifrado.
+
 **Áreas de color.** Con **«+ Área»** se añade una zona de color (rectángulo, cuadrado, óvalo o círculo) para
 delimitar partes del mapa, con su título y, al lado, cuántos nodos hay dentro (por ejemplo «Terminados · 12»).
 Al seleccionar un área aparece arriba del mapa su **panel**: título, forma, color, bloqueo, más opciones
@@ -292,8 +303,10 @@ Solo hace falta si quieres sincronizar. Paso a paso:
 2. **Ejecuta la migración**: *SQL Editor → New query*, pega el contenido de
    `supabase/migraciones/001_inicial.sql` y pulsa *Run*. Crea las tablas, las reglas de acceso (RLS), el
    almacén privado de imágenes y libros y activa los avisos en tiempo real. Se puede ejecutar más de una vez.
-3. **Comprueba Realtime**: en *Database → Publications*, la publicación `supabase_realtime` debe incluir la tabla
-   `cambios` (la migración ya la añade).
+   Después, igual, **`supabase/migraciones/002_compartir.sql`**: añade lo necesario para compartir ramas de los
+   mapas con otras cuentas. Sin ella todo lo demás funciona igual; solo «Colaborar» avisa de que falta.
+3. **Comprueba Realtime**: en *Database → Publications*, la publicación `supabase_realtime` debe incluir las tablas
+   `cambios` y `cambios_espacio` (las migraciones ya las añaden).
 4. **Email de confirmación**: en *Authentication → Sign In / Providers → Email*, deja activado «Confirm email».
    En *Authentication → URL Configuration*, pon en **Site URL** la dirección de la aplicación
    (`https://<usuario>.github.io/<repositorio>/ascenso.html`) y añádela también en **Redirect URLs**. Ahí vuelven
