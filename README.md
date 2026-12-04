@@ -95,6 +95,15 @@ dicen de cuál son), y en el menú de tableros y mapas, bajo «Accesos rápidos�
 nivel y su libreta abiertos. Para quitarlo, vuelve a tocar el marcador o mantén pulsado el acceso (clic derecho
 en el ordenador), con «Deshacer». Se guardan en el perfil y se sincronizan; si el nodo se borra, su acceso desaparece.
 
+**Compartir una rama.** El botón de compartir junto al título de la libreta de un nodo (o «Compartir el mapa…» en
+el ⋯ del mapa) abre la hoja «Compartir» para ese nodo y todo lo que cuelga de él: hijos, nietos… con sus libretas.
+**Enviar copia (HTML)** genera un único archivo para leer, que se abre en cualquier navegador o móvil sin Ascenso
+y se puede imprimir como PDF: arriba el dibujo del mapa, después un índice y cada nodo con su libreta (las
+imágenes, fórmulas y diagramas van dentro del archivo; las ramas se pliegan sin JavaScript; claro u oscuro según
+el sistema). En el móvil se abre el panel de compartir; en el ordenador se descarga «‹título› · Ascenso.html».
+Es una copia: no cambia si luego editas el mapa. El archivo no lleva ningún script y su CSP no le deja cargar nada
+de fuera.
+
 **Áreas de color.** Con **«+ Área»** se añade una zona de color (rectángulo, cuadrado, óvalo o círculo) para
 delimitar partes del mapa, con su título y, al lado, cuántos nodos hay dentro (por ejemplo «Terminados · 12»).
 Al seleccionar un área aparece arriba del mapa su **panel**: título, forma, color, bloqueo, más opciones
@@ -357,6 +366,7 @@ assets/
   js/estadisticas.js      Estadísticas del perfil, zonas del cuerpo y descubrimientos
   js/objetivos.js         Objetivos con fecha: cómo van, calculado con los datos
   js/resumenes.js         Resúmenes de la semana, el mes y el año, y su imagen para compartir
+  js/compartir.js         Compartir una rama de un mapa: la copia en HTML para leer
   js/bloqueo.js           Bloqueo del dispositivo con PIN o huella (WebAuthn)
   js/texto.js             Modo «Texto» de las libretas: editor con formato y barra de herramientas
   js/figura.js            El Hombre y la Mujer de Vitruvio (SVG propio) y sus capas de detalle

@@ -811,6 +811,13 @@ window.AscensoLocal=(()=>{
     return HUECO;
   }
 
+  // La imagen de una libreta como Blob (para la copia en HTML de una rama); null si no está ni se puede descargar
+  async function blobAdjunto(id){
+    let a=await Almacen.leer("adjuntos",id);
+    if((!a||!a.datos)&&alFaltar) a=await alFaltar(id);
+    return a&&a.datos?new Blob([a.datos],{type:a.tipo}):null;
+  }
+
   // ---------------------------------------------------------------- sincronización con la cuenta
   // ¿Gana la versión «a» a la «b»? El último cambio según «actualizado»; si empatan, el dispositivo mayor
   const gana=(a,b)=>!b||a.actualizado>b.actualizado||(a.actualizado===b.actualizado&&(a.dispositivo||"")>(b.dispositivo||""));
@@ -924,7 +931,7 @@ window.AscensoLocal=(()=>{
     .then(r=>JSON.parse(JSON.stringify(r)));
 
   return {
-    api, urlAdjunto, limpiarAdjuntos, preparar,
+    api, urlAdjunto, blobAdjunto, limpiarAdjuntos, preparar,
     // Para la sincronización con la cuenta (sync.js)
     alCambiar:f=>{ escuchas.push(f); },
     dispositivo:()=>preparar().then(()=>dispositivo),

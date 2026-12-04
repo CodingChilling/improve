@@ -1739,7 +1739,7 @@ function mapViewHTML(mid,m){
       <div class="swatches mv-acc">${M_COLORS.map(c=>`<button type="button" class="sw" data-macc="${c}" aria-pressed="${c===m.color}" style="--c:${c}" aria-label="Color de acento"></button>`).join("")}</div>
       <button type="button" class="bfav" data-mfav="${mid}" aria-pressed="${m.fav}" aria-label="${m.fav?"Quitar de favoritos":"Marcar como favorito"}">★</button>
       <div class="menu-wrap"><button type="button" class="bd-more" data-menu="map" aria-label="Opciones del mapa" aria-expanded="${openMenuKey==="map"}">⋯</button>
-        ${openMenuKey==="map"?`<div class="bmenu" role="menu"><button type="button" class="bm-item" data-mexport>Exportar como imagen (PNG)</button><button type="button" class="bm-item danger" data-delmap>Eliminar mapa</button></div>`:""}</div>
+        ${openMenuKey==="map"?`<div class="bmenu" role="menu">${window.AscensoCompartir?`<button type="button" class="bm-item" data-mcompartir="">Compartir el mapa…</button>`:""}<button type="button" class="bm-item" data-mexport>Exportar como imagen (PNG)</button><button type="button" class="bm-item danger" data-delmap>Eliminar mapa</button></div>`:""}</div>
       <div class="mv-help-wrap"><button type="button" class="mv-help-btn" data-mhelp aria-label="Comandos y atajos" aria-expanded="${mHelpOpen}" title="Comandos y atajos (?)">?</button>
         ${mHelpOpen?helpHTML():""}</div>
     </div>
@@ -1765,6 +1765,7 @@ function mapViewHTML(mid,m){
 // Se marcan con el marcador de la libreta de un nodo y aparecen en una fila fina bajo la cabecera del mapa
 // (de todos los mapas) y en el menú de tableros y mapas. Mantener pulsado (o clic derecho) uno lo quita.
 // Se guardan en el perfil (se sincronizan) como una lista de ids, en el orden en que se añadieron.
+const ICON_COMPARTIR='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.4"/><circle cx="17.5" cy="6" r="2.4"/><circle cx="17.5" cy="18" r="2.4"/><path d="M8.2 10.9l7.1-3.7M8.2 13.1l7.1 3.7"/></svg>';
 const ICON_MARCADOR='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10a1 1 0 0 1 1 1V21l-6-4-6 4V4.5a1 1 0 0 1 1-1z"/></svg>';
 const accesos=()=>((state.perfil&&state.perfil.accesos)||[]).filter(id=>state.mnodes[id]&&state.maps[state.mnodes[id].map]);
 const esAcceso=id=>accesos().includes(id);
@@ -2583,6 +2584,7 @@ function renderMapNoteNow(){
   const modo=`<div class="mn-modo" role="radiogroup" aria-label="Modo de la libreta"><button type="button" role="radio" data-nmodo="texto" aria-checked="${NP.rico}" title="Texto con formato y barra de herramientas">Texto</button><button type="button" role="radio" data-nmodo="" aria-checked="${!NP.rico}" title="Markdown">MD</button></div>`;
   box.innerHTML=`<div class="mn-head">
       <input type="text" class="mn-title" id="mn-title" maxlength="${s.kind==="map"?80:120}" aria-label="Título">
+      ${s.kind==="node"&&window.AscensoCompartir?`<button type="button" class="mn-acceso mn-compartir" data-mcompartir="${s.id}" title="Compartir este nodo y lo que cuelga de él" aria-label="Compartir">${ICON_COMPARTIR}</button>`:""}
       ${s.kind==="node"?`<button type="button" class="mn-acceso" data-macceso="${s.id}" aria-pressed="${esAcceso(s.id)}" title="${esAcceso(s.id)?"Quitar de los accesos rápidos":"Añadir a los accesos rápidos"}" aria-label="Acceso rápido">${ICON_MARCADOR}</button>`:""}
       ${modo}
       <label class="mn-page" title="Escribe un número para ir a esa página">Página
@@ -3718,10 +3720,13 @@ function bindCanvas(cv){
 // ---- Exportar el nivel actual del mapa como imagen PNG ----
 // Se dibuja aparte, entero (aunque no quepa en pantalla), al doble de resolución, con el título y la ruta arriba,
 // todos los nombres visibles y los mismos colores y brillos que en Ascenso. Se descarga a la carpeta de descargas.
-function exportMapPNG(){
-  const mid=curMapId(), m=state.maps[mid]; if(!m) return;
-  const lv=levelNodes(mid,mapLevel).filter(([,n])=>n.x!=null), zonas=levelZones(mid,mapLevel);
-  if(!lv.length&&!zonas.length){ mvToast("Este nivel no tiene nodos que exportar",false); return; }
+// Dibuja un nivel de un mapa (sus nodos, hilos y áreas, con título y ruta) en un lienzo; null si está vacío.
+// Lo usan la imagen PNG del mapa y la copia en HTML de una rama.
+const rutaNivel=nivel=>{ const p=[]; let x=nivel; while(x&&state.mnodes[x]){ p.unshift(x); x=state.mnodes[x].parent; } return p; };
+function dibujarNivel(mid,nivel){
+  const m=state.maps[mid]; if(!m) return null;
+  const lv=levelNodes(mid,nivel).filter(([,n])=>n.x!=null), zonas=levelZones(mid,nivel);
+  if(!lv.length&&!zonas.length) return null;
   const css=getComputedStyle(document.documentElement), v=k=>css.getPropertyValue(k).trim();
   const ink=v("--ink"), muted=v("--muted"), line=v("--line"), bg=getComputedStyle(document.querySelector(".mv-body")||document.body).backgroundColor;
   const font=getComputedStyle(document.body).fontFamily, serif=getComputedStyle(document.querySelector("h1,.brand")||document.body).fontFamily;
@@ -3739,7 +3744,7 @@ function exportMapPNG(){
   const c=cv.getContext("2d"); c.scale(S,S);
   c.fillStyle=bg&&bg!=="rgba(0, 0, 0, 0)"?bg:"#ffffff"; c.fillRect(0,0,W,H);
   // Cabecera: título y ruta
-  const ruta=[m.title,...levelPath().map(id=>state.mnodes[id].title)];
+  const ruta=[m.title,...rutaNivel(nivel).map(id=>state.mnodes[id].title)];
   c.fillStyle=ink; c.textAlign="left"; c.textBaseline="alphabetic";
   c.font=`600 22px ${serif}`; c.fillText(ruta[ruta.length-1],pad,pad+6);
   c.fillStyle=muted; c.font=`13px ${font}`;
@@ -3761,7 +3766,13 @@ function exportMapPNG(){
     if((ch[k.id]||[]).length){ c.strokeStyle=muted; c.lineWidth=1.3; c.beginPath(); c.arc(p.x,p.y,k.r+3.5,0,7); c.stroke(); }
     c.fillStyle=ink; c.font=`500 13px ${font}`; c.textAlign="center"; c.fillText(p.title,p.x,p.y+k.r+16);
   }
-  const name=ruta.join(" - ").replace(/[\\/:*?"<>|]+/g,"").slice(0,120)||"Mapa";
+  cv.ruta=ruta; return cv;
+}
+function exportMapPNG(){
+  const mid=curMapId(); if(!state.maps[mid]) return;
+  const cv=dibujarNivel(mid,mapLevel);
+  if(!cv){ mvToast("Este nivel no tiene nodos que exportar",false); return; }
+  const name=cv.ruta.join(" - ").replace(/[\\/:*?"<>|]+/g,"").slice(0,120)||"Mapa";
   cv.toBlob(blob=>{
     if(!blob){ mvToast("No se pudo crear la imagen",false); return; }
     const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=`Mapa - ${name}.png`;
@@ -3788,6 +3799,8 @@ bvBody.addEventListener("click",e=>{
     if(alternarAcceso(id)) mvToast(esAcceso(id)?`«${n.title}» añadido a los accesos rápidos`:`«${n.title}» quitado de los accesos rápidos`,false); return; }
   if((el=q("[data-macc]"))){ mRemember(); state.maps[curMapId()].color=el.dataset.macc; boardsChanged(); return; }
   if(q("[data-mexport]")){ openMenuKey=null; renderBoards(); exportMapPNG(); return; }
+  if((el=q("[data-mcompartir]"))){ const id=el.dataset.mcompartir||null; if(openMenuKey){ openMenuKey=null; renderBoards(); }
+    flushSave(); AscensoCompartir.abrir(curMapId(),id); return; }
   if((el=q("[data-delmap]"))){ armDelete(el,()=>deleteMap(curMapId()),"Pulsa otra vez para eliminar el mapa"); return; }
   if((el=q("[data-mtool]"))){ const k=el.dataset.mtool;
     if(k==="new"){ const c=cam(); createNode((MG.W/2-c.ox)/c.z+(Math.random()-.5)*60, (MG.H/2-c.oy)/c.z+(Math.random()-.5)*60, mSel); }
