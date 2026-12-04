@@ -121,7 +121,66 @@ window.AscensoSync=(()=>{
   let guardado={faltan:null,persistente:null};
   const informe=()=>({estado,detalle,pendientes,email:cuenta?cuenta.email:null,guardado});
 
+  // ---------------------------------------------------------------- ramas compartidas (espacios)
+  // esps: id → {claves, dueno (id de su cuenta), rol, propio}. Las claves no se pueden exportar y se guardan en el
+  // dispositivo (como las de datos) para ver las imágenes de una rama sin conexión. Si el servidor aún no tiene la
+  // migración 002_compartir.sql, no hay ramas y todo lo demás sigue igual.
+  let esps=new Map(), compartirDisponible=null;
+  const TABLAS_ESPACIO=new Set(["mapas","nodos","conexiones","zonas","adjuntos"]);
+  const sinMigracion=e=>e instanceof ErrorServidor&&(e.estado===404||/PGRST20[0-9]|42P01|42883/.test(e.codigo));
+  async function cargarEspacios(){
+    const c=cuenta; if(!c) return;
+    let filas;
+    try{ filas=await conSesion(t=>pedir("/rest/v1/miembros?select=espacio,rol,clave_envuelta,espacios(dueno,info)&user_id=eq."+c.userId,{token:t})); }
+    catch(e){ if(sinMigracion(e)){ compartirDisponible=false; filas=[]; } else throw e; }
+    if(filas.length||compartirDisponible!==false) compartirDisponible=true;
+    if(cuenta!==c) return;
+    const nuevos=new Map(), lista=[];
+    for(const f of filas||[]){
+      try{
+        const bruta=await Cifrado.desenvolverConDatos(c.claves,f.clave_envuelta);
+        let claves; try{ claves=await Cifrado.clavesDeDatos(bruta); } finally{ bruta.fill(0); }
+        const s=f.espacios||{}, info=await Cifrado.descifrar(claves,s.info), propio=s.dueno===c.userId;
+        // El canal de presencia de la rama se llama como una etiqueta de su clave: sin la clave no se puede encontrar
+        const tema="realtime:presencia-"+await Cifrado.etiqueta(claves,"presencia",f.espacio);
+        nuevos.set(f.espacio,{claves,dueno:s.dueno,rol:propio?"dueno":f.rol,propio,tema});
+        lista.push({id:f.espacio,rol:propio?"dueno":f.rol,propio,raiz:info.raiz,titulo:info.titulo,color:info.color,de:info.de});
+      }catch(e){ /* una rama que no se puede abrir se ignora */ }
+    }
+    if(cuenta!==c) return;
+    const antes=[...esps.keys()].sort().join();
+    esps=nuevos;
+    await Almacen.ponerMeta("espacios_claves",[...nuevos].map(([id,e])=>({id,...e})));
+    await Local.ponerEspacios(lista);
+    if(antes!==[...nuevos.keys()].sort().join()){ tiempoReal.reconectar(); presencia.limpiar(); }
+  }
+  const escribible=k=>!!k&&(k.propio||k.rol==="editor");
+  const rutaAdjuntoEspacio=async(e,k,id)=>"/storage/v1/object/adjuntos/espacios/"+e+"/"+await Cifrado.etiqueta(k.claves,"adjunto",id);
+
   // ---------------------------------------------------------------- bajada
+  async function bajarEspacios(c){
+    for(const [e,k] of esps){
+      for(;;){
+        const ultimo=(await Almacen.meta("seq_espacio:"+e))||0, completa=!!(await Almacen.meta("completa_espacio:"+e));
+        const filtro=completa?"&dispositivo=neq."+encodeURIComponent(dispositivo):"";
+        const filas=await conSesion(t=>pedir("/rest/v1/cambios_espacio?select=seq,user_id,dispositivo,registro,datos&espacio=eq."+e+"&seq=gt."+ultimo+filtro+"&order=seq.asc&limit="+PAGINA,{token:t}));
+        if(cuenta!==c||esps.get(e)!==k) return;
+        const remotos=[]; let hasta=ultimo;
+        for(const f of filas||[]){
+          hasta=Math.max(hasta,Number(f.seq)||0);
+          try{
+            const o=await Cifrado.descifrar(k.claves,f.datos);
+            if(!o||!TABLAS_ESPACIO.has(o.tabla)||await Cifrado.etiqueta(k.claves,o.tabla,o.id)!==f.registro) continue;
+            remotos.push({tabla:o.tabla,id:o.id,actualizado:o.actualizado,borrado:o.borrado===true,valores:o.valores,dispositivo:f.dispositivo,deEspacio:e,deDueno:f.user_id===k.dueno});
+          }catch(err){ /* se ignora */ }
+        }
+        const fin=!filas||filas.length<PAGINA, meta={["seq_espacio:"+e]:hasta};
+        if(fin&&!completa) meta["completa_espacio:"+e]=true;
+        await Local.aplicarRemotos(remotos,meta);
+        if(fin) break;
+      }
+    }
+  }
   async function bajar(){
     const c=cuenta;
     for(;;){
@@ -137,14 +196,15 @@ window.AscensoSync=(()=>{
           const o=await Cifrado.descifrar(c.claves,f.datos);
           // La etiqueta debe corresponder al contenido: el servidor no puede hacer pasar un registro por otro
           if(!o||await Cifrado.etiqueta(c.claves,o.tabla,o.id)!==f.registro) continue;
-          remotos.push({tabla:o.tabla,id:o.id,actualizado:o.actualizado,borrado:o.borrado===true,valores:o.valores,dispositivo:f.dispositivo});
+          remotos.push({tabla:o.tabla,id:o.id,actualizado:o.actualizado,borrado:o.borrado===true,valores:o.valores,dispositivo:f.dispositivo,...(o.espacio?{espacio:o.espacio}:{})});
         }catch(e){ /* una fila que no se puede descifrar se ignora: no debe parar al resto */ }
       }
       const fin=!filas||filas.length<PAGINA;
       const meta={ultimo_seq:hasta}; if(fin&&!completa) meta.descarga_completa=true;
       await Local.aplicarRemotos(remotos,meta);
-      if(fin) return;
+      if(fin) break;
     }
+    await bajarEspacios(c);
   }
 
   // ---------------------------------------------------------------- subida
@@ -171,16 +231,71 @@ window.AscensoSync=(()=>{
       catch(e){ if(!(e instanceof ErrorServidor)||e.estado===401||e.estado>=500) throw e; }
     }
   }
+  // Las imágenes que usa una libreta de una rama también van a la rama (cifradas con su clave), una vez cada una
+  async function adjuntosParaEspacio(c,e,k,notas,filasE){
+    const ids=[...new Set([...String(notas||"").matchAll(/imagen:([A-Za-z0-9_-]{1,40})/g)].map(m=>m[1]))];
+    if(!ids.length) return;
+    const hechos=new Set((await Almacen.meta("adj_espacio:"+e))||[]), nuevos=[];
+    for(const id of ids){
+      if(hechos.has(id)) continue;
+      const r=await Local.registro("adjuntos",id);
+      if(!r||r.borrado||r.espacio) continue;                   // no existe, o ya es de una rama
+      let a=await Almacen.leer("adjuntos",id);
+      if(!a||!a.datos) a=await descargarAdjunto(id);
+      if(!a||!a.datos) continue;                               // se intentará la próxima vez
+      try{ await conSesion(async t=>pedir(await rutaAdjuntoEspacio(e,k,id),{metodo:"POST",cuerpo:await Cifrado.cifrarArchivo(k.claves,a.datos),token:t})); }
+      catch(err){ if(!(err instanceof ErrorServidor)||!(err.estado===409||/duplicate|exists/i.test(err.codigo+" "+err.message))) throw err; }
+      filasE.push({espacio:e,dispositivo,registro:await Cifrado.etiqueta(k.claves,"adjuntos",id),
+        datos:await Cifrado.cifrar(k.claves,{tabla:"adjuntos",id,actualizado:r.actualizado,borrado:false,valores:r.valores})});
+      nuevos.push(id);
+    }
+    return nuevos;
+  }
+  // Lo que sale de una rama mía queda borrado en ella
+  async function subirBajas(c){
+    const bajas=(await Almacen.meta("bajas_espacio"))||[];
+    if(!bajas.length) return;
+    const filas=[];
+    for(const b of bajas){
+      const k=esps.get(b.espacio); if(!escribible(k)) continue;
+      filas.push({espacio:b.espacio,dispositivo,registro:await Cifrado.etiqueta(k.claves,b.tabla,b.id),
+        datos:await Cifrado.cifrar(k.claves,{tabla:b.tabla,id:b.id,actualizado:b.actualizado,borrado:true,valores:null})});
+    }
+    if(filas.length) await conSesion(t=>pedir("/rest/v1/cambios_espacio",{metodo:"POST",cuerpo:filas,token:t,cabeceras:{Prefer:"return=minimal"}}));
+    await Almacen.tx(["meta"],"readwrite",async s=>{
+      const m=await Almacen.pedir(s.meta.get("bajas_espacio")), resto=((m&&m.valor)||[]).slice(bajas.length);
+      if(resto.length) s.meta.put({clave:"bajas_espacio",valor:resto}); else s.meta.delete("bajas_espacio");
+    });
+  }
   async function subir(){
     const c=cuenta;
     await reintentarArchivos(c);
+    await subirBajas(c);
     for(;;){
-      const todos=(await Almacen.todos("pendientes")).sort((a,b)=>a.actualizado<b.actualizado?-1:1);
+      let todos=(await Almacen.todos("pendientes")).sort((a,b)=>a.actualizado<b.actualizado?-1:1);
+      // De una rama: si es de otra persona y solo puedo leerla, o es una imagen suya, no se envía (y se olvida);
+      // si aún no tengo su clave, espera
+      const olvidar=todos.filter(p=>{ const k=p.espacio&&esps.get(p.espacio); return k&&!k.propio&&(k.rol!=="editor"||p.tabla==="adjuntos"); });
+      if(olvidar.length) await Almacen.tx(["pendientes"],"readwrite",s=>{ for(const p of olvidar) s.pendientes.delete([p.tabla,p.id]); });
+      todos=todos.filter(p=>!olvidar.includes(p)&&(!p.espacio||esps.has(p.espacio)));
       pendientes=todos.length;
       if(!todos.length||cuenta!==c) return;
       poner("sincronizando");
-      const lote=[], filas=[]; let bytes=0;
+      const lote=[], filas=[], filasE=[], adjE=new Map(); let bytes=0;
       for(const p of todos){
+        const k=p.espacio?esps.get(p.espacio):null;
+        // A la rama (cifrado con su clave), y las imágenes que use su libreta
+        if(k&&escribible(k)){
+          const datosE=await Cifrado.cifrar(k.claves,{tabla:p.tabla,id:p.id,actualizado:p.actualizado,borrado:p.borrado===true,valores:p.borrado?null:p.datos});
+          filasE.push({espacio:p.espacio,dispositivo,registro:await Cifrado.etiqueta(k.claves,p.tabla,p.id),datos:datosE});
+          bytes+=datosE.length;
+          if(!p.borrado&&(p.tabla==="nodos"||p.tabla==="mapas")){
+            const n=await adjuntosParaEspacio(c,p.espacio,k,p.datos&&p.datos.notes,filasE);
+            if(n&&n.length) adjE.set(p.espacio,[...(adjE.get(p.espacio)||[]),...n]);
+          }
+          // Lo de una rama de otra persona va solo a la rama
+          if(!k.propio){ lote.push(p); if(lote.length>=LOTE_FILAS||bytes>=LOTE_BYTES) break; continue; }
+        }
         if(p.tabla==="archivos"&&!p.borrado){
           // El archivo de un libro: si la cuenta no lo admite (demasiado grande para el almacenamiento), se anota y se sigue
           if(p.datos&&p.datos.bytes<=LIMITE_ARCHIVO){
@@ -192,12 +307,21 @@ window.AscensoSync=(()=>{
           if(!p.borrado) await subirAdjunto(c,p.id);
           else { try{ await conSesion(async t=>pedir(await rutaAdjunto(c,p.id),{metodo:"DELETE",token:t})); }catch(e){ if(e instanceof ErrorRed||e instanceof ErrorSesion) throw e; } }
         }
-        const datos=await Cifrado.cifrar(c.claves,{tabla:p.tabla,id:p.id,actualizado:p.actualizado,borrado:p.borrado===true,valores:p.borrado?null:p.datos});
+        const datos=await Cifrado.cifrar(c.claves,{tabla:p.tabla,id:p.id,actualizado:p.actualizado,borrado:p.borrado===true,valores:p.borrado?null:p.datos,...(k?{espacio:p.espacio}:{})});
         filas.push({dispositivo,registro:await Cifrado.etiqueta(c.claves,p.tabla,p.id),datos});
         lote.push(p); bytes+=datos.length;
         if(lote.length>=LOTE_FILAS||bytes>=LOTE_BYTES) break;
       }
-      await conSesion(t=>pedir("/rest/v1/cambios",{metodo:"POST",cuerpo:filas,token:t,cabeceras:{Prefer:"return=minimal"}}));
+      if(filas.length) await conSesion(t=>pedir("/rest/v1/cambios",{metodo:"POST",cuerpo:filas,token:t,cabeceras:{Prefer:"return=minimal"}}));
+      if(filasE.length){
+        try{ await conSesion(t=>pedir("/rest/v1/cambios_espacio",{metodo:"POST",cuerpo:filasE,token:t,cabeceras:{Prefer:"return=minimal"}})); }
+        catch(e){
+          // Ya no puedo escribir en la rama (me han dejado en solo lectura o me han quitado): se deja como está
+          if(!(e instanceof ErrorServidor)||!(e.estado===401||e.estado===403||/42501/.test(e.codigo))) throw e;
+          adjE.clear();
+        }
+        for(const [e,ids] of adjE){ const h=(await Almacen.meta("adj_espacio:"+e))||[]; await Almacen.ponerMeta("adj_espacio:"+e,[...new Set([...h,...ids])]); }
+      }
       // Se quitan de la cola solo si no han vuelto a cambiar mientras se enviaban
       await Almacen.tx(["pendientes"],"readwrite",async s=>{
         for(const p of lote){
@@ -222,6 +346,7 @@ window.AscensoSync=(()=>{
     const c=cuenta;
     try{
       if(estado!=="sincronizado") poner("sincronizando");
+      await cargarEspacios();
       await bajar();
       await subir();
       if(cuenta!==c) return;
@@ -250,11 +375,13 @@ window.AscensoSync=(()=>{
 
   // ---------------------------------------------------------------- Realtime: aviso de cambios en la cuenta
   const tiempoReal=(()=>{
-    let ws=null, latido=null, ref=0, reintento=null, intentos=0, tema="";
-    const enviar=(evento,carga)=>{ if(ws&&ws.readyState===1) ws.send(JSON.stringify({topic:evento==="heartbeat"?"phoenix":tema,event:evento,payload:carga,ref:String(++ref)})); };
+    let ws=null, latido=null, ref=0, reintento=null, intentos=0, tema="", canales=new Map();   // canales: tema → espacio
+    const enviarA=(t,evento,carga)=>{ if(ws&&ws.readyState===1) ws.send(JSON.stringify({topic:t,event:evento,payload:carga,ref:String(++ref)})); };
+    const enviar=(evento,carga)=>enviarA(evento==="heartbeat"?"phoenix":tema,evento,carga);
     function cerrar(){
       clearInterval(latido); clearTimeout(reintento); latido=reintento=null;
       if(ws){ ws.onclose=ws.onmessage=ws.onerror=ws.onopen=null; try{ ws.close(); }catch(e){} ws=null; }
+      canales=new Map();
     }
     function conectar(){
       if(ws||!cuenta||!lider||typeof WebSocket!=="function") return;
@@ -266,13 +393,21 @@ window.AscensoSync=(()=>{
       s.onopen=()=>{
         intentos=0;
         enviar("phx_join",{config:{broadcast:{self:false},presence:{key:""},
-          postgres_changes:[{event:"INSERT",schema:"public",table:"cambios",filter:"user_id=eq."+c.userId}]},access_token:c.sesion.acceso});
+          postgres_changes:[{event:"INSERT",schema:"public",table:"cambios",filter:"user_id=eq."+c.userId},
+            ...[...esps.keys()].map(e=>({event:"INSERT",schema:"public",table:"cambios_espacio",filter:"espacio=eq."+e}))]},access_token:c.sesion.acceso});
+        // Un canal de Broadcast por rama, para la presencia (quién está dentro y qué libreta tiene abierta)
+        canales=new Map([...esps].filter(([,k])=>k.tema).map(([e,k])=>[k.tema,e]));
+        for(const t of canales.keys()) enviarA(t,"phx_join",{config:{broadcast:{self:false,ack:false},presence:{key:""},postgres_changes:[],private:false},access_token:c.sesion.acceso});
         latido=setInterval(()=>enviar("heartbeat",{}),25000);
-        pedirCiclo(0);                                            // por si llegó algo mientras no había conexión
+        pedirCiclo(0);
+        presencia.reenviar();                                     // quien ya estaba dentro vuelve a saber de esta pestaña                                            // por si llegó algo mientras no había conexión
       };
       s.onmessage=m=>{
         let d; try{ d=JSON.parse(m.data); }catch(e){ return; }
         // Solo es un aviso: los cambios se piden después por la vía normal (una libreta puede no caber en el mensaje)
+        if(d&&d.event==="broadcast"&&canales.has(d.topic)&&d.payload&&d.payload.event==="presencia"){
+          presencia.recibir(canales.get(d.topic),d.payload.payload); return;
+        }
         if(d&&d.event==="postgres_changes"){
           const fila=d.payload&&d.payload.data&&d.payload.data.record;
           if(!fila||fila.dispositivo!==dispositivo) pedirCiclo(150);
@@ -284,8 +419,87 @@ window.AscensoSync=(()=>{
         if(cuenta&&lider&&estado!=="error") reintento=setTimeout(conectar,Math.min(60000,1000*2**Math.min(++intentos,6)));
       };
     }
-    const nuevoToken=()=>{ if(cuenta) enviar("access_token",{access_token:cuenta.sesion.acceso}); };
-    return {conectar,cerrar,nuevoToken};
+    const nuevoToken=()=>{ if(cuenta){ enviar("access_token",{access_token:cuenta.sesion.acceso}); for(const t of canales.keys()) enviarA(t,"access_token",{access_token:cuenta.sesion.acceso}); } };
+    const reconectar=()=>{ if(ws){ cerrar(); conectar(); } };
+    // Envía algo a los demás de una rama (si su canal está abierto)
+    const difundir=(espacio,carga)=>{ for(const [t,e] of canales) if(e===espacio) enviarA(t,"broadcast",{type:"broadcast",event:"presencia",payload:carga}); };
+    return {conectar,cerrar,nuevoToken,reconectar,difundir};
+  })();
+
+  // ---------------------------------------------------------------- presencia en las ramas compartidas
+  // Quién está dentro de una rama, qué nodo tiene abierto y si está escribiendo en su libreta. Va por Broadcast de
+  // Realtime, en un canal por rama cuyo nombre sale de la clave de la rama, y cifrado con esa clave: el servidor
+  // solo ve que alguien envía algo. No se guarda en ninguna parte (ni en el dispositivo ni en el servidor).
+  // Con varias pestañas, la que sincroniza envía y recibe por todas (las demás le pasan su estado por el canal).
+  const presencia=(()=>{
+    const pestana=Cifrado.aB64u(crypto.getRandomValues(new Uint8Array(6)));
+    const VIVE=50000, CADA=20000;
+    let propia=null;               // lo que esta pestaña cuenta de sí: {espacio, nodo, escribiendo, nombre}
+    const mias=new Map();          // (en la pestaña que sincroniza) pestaña → {espacio, nodo, escribiendo, nombre, t}
+    const otros=new Map();         // espacio|quien → {espacio, quien, nombre, nodo, escribiendo, hasta}
+    let lista=[], tReenvio=null;
+    function publicar(){
+      lista=[...otros.values()].map(({hasta,...o})=>o);
+      document.dispatchEvent(new CustomEvent("ascenso:presencia",{detail:{lista}}));
+      if(canal&&lider) canal.postMessage({tipo:"presentes",lista});
+    }
+    async function emitir(quien,d){
+      const k=d&&esps.get(d.espacio), c=cuenta; if(!k||!c) return;
+      try{ tiempoReal.difundir(d.espacio,{c:await Cifrado.cifrar(k.claves,{q:quien,u:c.userId,n:String(d.nombre||"").slice(0,60),nodo:d.nodo||null,e:!!d.escribiendo})}); }catch(e){}
+    }
+    async function salirDe(quien,espacio){
+      const k=esps.get(espacio), c=cuenta; if(!k||!c) return;
+      try{ tiempoReal.difundir(espacio,{c:await Cifrado.cifrar(k.claves,{q:quien,u:c.userId,fuera:true})}); }catch(e){}
+    }
+    // En la pestaña que sincroniza: el estado de una pestaña (esta u otra) cambia
+    function anotar(quien,d){
+      const antes=mias.get(quien);
+      if(antes&&(!d||antes.espacio!==d.espacio)) salirDe(quien,antes.espacio);
+      if(d&&d.espacio){ mias.set(quien,{...d,t:Date.now()}); if(!antes||JSON.stringify({...antes,t:0})!==JSON.stringify({...d,t:0})) emitir(quien,d); }
+      else mias.delete(quien);
+    }
+    // La página cuenta dónde está: d = {espacio, nodo, escribiendo, nombre} o null (fuera de toda rama)
+    function poner(d){
+      propia=d&&d.espacio?{espacio:d.espacio,nodo:d.nodo||null,escribiendo:!!d.escribiendo,nombre:d.nombre||""}:null;
+      if(lider) anotar(pestana,propia);
+      else if(canal) canal.postMessage({tipo:"presencia",quien:pestana,d:propia});
+    }
+    function recibir(espacio,carga){
+      const k=esps.get(espacio), c=cuenta; if(!k||!c||!carga||typeof carga.c!=="string") return;
+      Cifrado.descifrar(k.claves,carga.c).then(m=>{
+        if(!m||typeof m.q!=="string"||m.u===c.userId||cuenta!==c) return;      // (otra pestaña o dispositivo de esta cuenta)
+        const id=espacio+"|"+m.q;
+        if(m.fuera){ if(otros.delete(id)) publicar(); return; }
+        const nuevo=!otros.has(id);
+        otros.set(id,{espacio,quien:m.q,nombre:String(m.n||"").slice(0,60),nodo:typeof m.nodo==="string"?m.nodo:null,escribiendo:!!m.e,hasta:Date.now()+VIVE});
+        publicar();
+        if(nuevo) reenviar();                                   // quien acaba de llegar sabe enseguida quién hay
+      }).catch(()=>{});
+    }
+    // Vuelve a contar a todos dónde están las pestañas de este dispositivo (al conectar o al llegar alguien)
+    function reenviar(){ clearTimeout(tReenvio); tReenvio=setTimeout(()=>{ for(const [q,d] of mias) emitir(q,d); },400); }
+    function limpiar(){                                           // las ramas han cambiado
+      for(const [id,o] of otros) if(!esps.has(o.espacio)) otros.delete(id);
+      for(const [q,d] of mias) if(!esps.has(d.espacio)) mias.delete(q);
+      publicar();
+    }
+    setInterval(()=>{
+      const ahora=Date.now();
+      if(!lider){ if(propia&&canal) canal.postMessage({tipo:"presencia",quien:pestana,d:propia}); return; }
+      if(propia) mias.set(pestana,{...propia,t:ahora});
+      for(const [q,d] of mias) if(ahora-d.t>VIVE) mias.delete(q); else emitir(q,d);
+      let cambio=false; for(const [id,o] of otros) if(o.hasta<ahora){ otros.delete(id); cambio=true; }
+      if(cambio) publicar();
+    },CADA);
+    // Al cerrar la pestaña, los demás dejan de verla enseguida
+    window.addEventListener("pagehide",()=>{ if(propia) poner(null); });
+    // Mensajes entre pestañas
+    function deCanal(d){
+      if(d.tipo==="presencia"&&lider) anotar(String(d.quien),d.d||null);
+      if(d.tipo==="presentes"&&!lider&&Array.isArray(d.lista)){ lista=d.lista; document.dispatchEvent(new CustomEvent("ascenso:presencia",{detail:{lista}})); }
+    }
+    function vaciar(){ mias.clear(); otros.clear(); propia=null; publicar(); }
+    return {poner,recibir,reenviar,limpiar,deCanal,vaciar,lista:()=>lista};
   })();
 
   // ---------------------------------------------------------------- imágenes de las libretas
@@ -294,8 +508,11 @@ window.AscensoSync=(()=>{
   async function descargarAdjunto(id,tipoConocido){
     const c=cuenta; if(!c) return null;
     try{
-      const cifrado=await conSesion(async t=>pedir(await rutaAdjunto(c,id),{token:t,binario:true}));
-      const datos=await Cifrado.descifrarArchivo(c.claves,cifrado), tipo=tipoConocido||tipoDe(new Uint8Array(datos));
+      // Una imagen de una rama compartida está en la carpeta de la rama, cifrada con su clave
+      const r=await Local.registro("adjuntos",id), k=r&&r.espacio?esps.get(r.espacio):null;
+      if(r&&r.espacio&&!k) return null;
+      const cifrado=await conSesion(async t=>pedir(k?await rutaAdjuntoEspacio(r.espacio,k,id):await rutaAdjunto(c,id),{token:t,binario:true}));
+      const datos=await Cifrado.descifrarArchivo(k?k.claves:c.claves,cifrado), tipo=tipoConocido||tipoDe(new Uint8Array(datos));
       if(cuenta!==c) return null;
       await Local.guardarBlob(id,tipo,datos);
       document.dispatchEvent(new CustomEvent("ascenso:archivos"));
@@ -457,6 +674,7 @@ window.AscensoSync=(()=>{
       noDisponibles=new Set(); pedirPersistencia(); arrancar();
       return "continuar";
     }
+    await olvidarEspacios();
     if(modo==="reemplazar") await Local.vaciarDatos(); else await Local.encolarTodo();
     await Almacen.tx(["meta"],"readwrite",s=>{ s.meta.put({clave:"ultimo_seq",valor:0}); s.meta.delete("descarga_completa"); s.meta.delete("dispositivo_visto"); });
     cuenta=nueva; await guardarCuenta();
@@ -475,7 +693,8 @@ window.AscensoSync=(()=>{
       try{ await pedir("/auth/v1/logout?scope=local",{metodo:"POST",token:c.sesion.acceso}); }catch(e){}
     }
     cuenta=null;
-    await Almacen.tx(["meta"],"readwrite",s=>{ for(const k of ["cuenta","ultimo_seq","descarga_completa","dispositivo_visto","archivos_sin_subir"]) s.meta.delete(k); });
+    await Almacen.tx(["meta"],"readwrite",s=>{ for(const k of ["cuenta","ultimo_seq","descarga_completa","dispositivo_visto","archivos_sin_subir","espacios_claves","bajas_espacio"]) s.meta.delete(k); });
+    await olvidarEspacios();
     if(borrarDatos) await Local.vaciarDatos();
     if(canal) canal.postMessage({tipo:"cuenta"});
     pendientes=0; guardado={faltan:null,persistente:guardado.persistente}; poner("sin-cuenta");
@@ -525,6 +744,96 @@ window.AscensoSync=(()=>{
     return {nueva:false,claveRecuperacion:null,hayDatosLocales:await Local.hayDatosPropios()};
   });
 
+  // ---------------------------------------------------------------- compartir ramas con otras cuentas
+  // Al salir de la cuenta (o cambiar de cuenta) se olvidan las ramas: sus claves y lo que otros me habían compartido
+  async function olvidarEspacios(){
+    esps=new Map();
+    presencia.vaciar();
+    const metas=await Almacen.todos("meta");
+    await Almacen.tx(["meta"],"readwrite",s=>{ for(const m of metas) if(/^(seq_espacio|completa_espacio|adj_espacio):/.test(m.clave)) s.meta.delete(m.clave); s.meta.delete("espacios_claves"); });
+    await Local.ponerEspacios([]);
+  }
+  const conCuenta=()=>{ if(!cuenta) throw new Error("Para colaborar hace falta una cuenta de Ascenso (Perfil › Ajustes › Cuenta)."); return cuenta; };
+  const enComun=async(f)=>paraPersona(async()=>{
+    try{ return await f(); }
+    catch(e){ if(sinMigracion(e)) throw new Error("El servidor aún no admite compartir: hay que ejecutar supabase/migraciones/002_compartir.sql en el proyecto de Supabase."); throw e; }
+  });
+  const minimo={Prefer:"return=minimal"};
+  // Mi clave de una rama, en bruto (para el enlace de invitación): quien la pide la borra enseguida
+  async function claveBruta(c,e){
+    const f=((await conSesion(t=>pedir("/rest/v1/miembros?select=clave_envuelta&espacio=eq."+e+"&user_id=eq."+c.userId,{token:t})))||[])[0];
+    if(!f) throw new Error("No formas parte de esta rama.");
+    return Cifrado.desenvolverConDatos(c.claves,f.clave_envuelta);
+  }
+  // Comparte una rama (nodo) o un mapa entero (nodo null). Devuelve el id de la rama.
+  const compartir=(mapa,nodo,{titulo="",color="",nombre=""}={})=>enComun(async()=>{
+    const c=conCuenta(), id=crypto.randomUUID(), bruta=Cifrado.nuevaClaveDeDatos();
+    try{
+      const claves=await Cifrado.clavesDeDatos(bruta);
+      const raiz=nodo?{tipo:"nodo",mapa,nodo}:{tipo:"mapa",mapa};
+      await conSesion(async t=>pedir("/rest/v1/espacios",{metodo:"POST",token:t,cabeceras:minimo,cuerpo:{id,info:await Cifrado.cifrar(claves,{titulo,color,raiz,de:nombre})}}));
+      await conSesion(async t=>pedir("/rest/v1/miembros",{metodo:"POST",token:t,cabeceras:minimo,
+        cuerpo:{espacio:id,rol:"dueno",clave_envuelta:await Cifrado.envolverConDatos(c.claves,bruta),nombre:await Cifrado.cifrar(claves,{nombre})}}));
+    } finally{ bruta.fill(0); }
+    await cargarEspacios(); pedirCiclo(0);
+    return id;
+  });
+  // Enlace de invitación: el secreto y la clave van tras «#», que el navegador nunca envía al servidor
+  const crearInvitacion=(e,rol,{dias=null,unUso=false}={})=>enComun(async()=>{
+    const c=conCuenta(), secreto=Cifrado.secreto(), bruta=await claveBruta(c,e);
+    try{
+      await conSesion(async t=>pedir("/rest/v1/invitaciones",{metodo:"POST",token:t,cabeceras:minimo,cuerpo:{espacio:e,rol:rol==="editor"?"editor":"lector",
+        token_hash:await Cifrado.hashHex(secreto),caduca:dias?new Date(Date.now()+dias*86400000).toISOString():null,usos_max:unUso?1:null}}));
+      return direccionVuelta()+"#unirse="+e+"."+secreto+"."+Cifrado.aB64u(bruta);
+    } finally{ bruta.fill(0); }
+  });
+  // «…#unirse=<rama>.<secreto>.<clave>» → {espacio, secreto, clave}, o null
+  function leerEnlace(texto){
+    const m=String(texto||"").match(/unirse=([0-9a-f-]{36})\.([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{43})/);
+    return m?{espacio:m[1],secreto:m[2],clave:m[3]}:null;
+  }
+  const clavesDelEnlace=async inv=>{ const b=Cifrado.deB64u(inv.clave); try{ if(b.length!==32) throw new Error("El enlace no es válido."); return await Cifrado.clavesDeDatos(b); } finally{ b.fill(0); } };
+  // Lo que dice una invitación antes de aceptarla: {titulo, de, rol, caduca, raiz}
+  const verInvitacion=inv=>enComun(async()=>{
+    conCuenta();
+    const filas=await conSesion(t=>pedir("/rest/v1/rpc/ver_invitacion",{metodo:"POST",token:t,cuerpo:{p_espacio:inv.espacio,p_token:inv.secreto}}));
+    const f=(filas||[])[0];
+    if(!f) throw new Error("Este enlace ya no sirve: ha caducado, se ha usado o lo han anulado.");
+    let info; try{ info=await Cifrado.descifrar(await clavesDelEnlace(inv),f.info); }catch(e){ throw new Error("El enlace no es válido."); }
+    return {titulo:String(info.titulo||""),de:String(info.de||""),raiz:info.raiz,rol:f.rol,caduca:f.caduca||null};
+  });
+  const aceptarInvitacion=(inv,nombre)=>enComun(async()=>{
+    const c=conCuenta(), b=Cifrado.deB64u(inv.clave);
+    let rol;
+    try{
+      if(b.length!==32) throw new Error("El enlace no es válido.");
+      const claves=await Cifrado.clavesDeDatos(b);
+      rol=await conSesion(async t=>pedir("/rest/v1/rpc/aceptar_invitacion",{metodo:"POST",token:t,cuerpo:{p_espacio:inv.espacio,p_token:inv.secreto,
+        p_clave_envuelta:await Cifrado.envolverConDatos(c.claves,b),p_nombre:await Cifrado.cifrar(claves,{nombre:String(nombre||"").slice(0,60)})}}));
+    }catch(e){ if(e instanceof ErrorServidor&&/invitacion_no_valida/.test(e.message)) throw new Error("Este enlace ya no sirve: ha caducado, se ha usado o lo han anulado."); throw e; }
+    finally{ b.fill(0); }
+    await cargarEspacios(); pedirCiclo(0);
+    return rol;
+  });
+  // Miembros de una rama: [{id, nombre, rol, unido, yo}]
+  const miembros=e=>enComun(async()=>{
+    const c=conCuenta(), k=esps.get(e);
+    const filas=await conSesion(t=>pedir("/rest/v1/miembros?select=user_id,rol,nombre,unido&espacio=eq."+e+"&order=unido.asc",{token:t}));
+    const out=[];
+    for(const f of filas||[]){
+      let nombre=""; try{ nombre=String((await Cifrado.descifrar(k.claves,f.nombre)).nombre||"").slice(0,60); }catch(err){}
+      out.push({id:f.user_id,nombre,rol:f.rol,unido:f.unido,yo:f.user_id===c.userId});
+    }
+    return out;
+  });
+  const cambiarRol=(e,usuario,rol)=>enComun(()=>conSesion(t=>pedir("/rest/v1/miembros?espacio=eq."+e+"&user_id=eq."+usuario,{metodo:"PATCH",token:t,cabeceras:minimo,cuerpo:{rol:rol==="editor"?"editor":"lector"}})));
+  const quitarMiembro=(e,usuario)=>enComun(()=>conSesion(t=>pedir("/rest/v1/miembros?espacio=eq."+e+"&user_id=eq."+usuario,{metodo:"DELETE",token:t})));
+  const invitaciones=e=>enComun(()=>conSesion(t=>pedir("/rest/v1/invitaciones?select=id,rol,caduca,usos_max,usos,creado&espacio=eq."+e+"&order=creado.desc",{token:t})));
+  const anularInvitacion=id=>enComun(()=>conSesion(t=>pedir("/rest/v1/invitaciones?id=eq."+id,{metodo:"DELETE",token:t})));
+  // Dejar de compartir (quien compartió: la rama vuelve a ser solo suya) o salir (los demás: desaparece de aquí)
+  const dejarDeCompartir=e=>enComun(async()=>{ const c=conCuenta(); await conSesion(t=>pedir("/rest/v1/espacios?id=eq."+e,{metodo:"DELETE",token:t})); if(cuenta===c){ await cargarEspacios(); pedirCiclo(0); } });
+  const salirDeRama=e=>enComun(async()=>{ const c=conCuenta(); await conSesion(t=>pedir("/rest/v1/miembros?espacio=eq."+e+"&user_id=eq."+c.userId,{metodo:"DELETE",token:t})); if(cuenta===c){ await cargarEspacios(); pedirCiclo(0); } });
+
   // ---------------------------------------------------------------- arranque
   function detener(){
     clearTimeout(temporizador); temporizador=null; tiempoReal.cerrar(); fallos=0;
@@ -536,6 +845,7 @@ window.AscensoSync=(()=>{
   async function cargarCuenta(){
     const c=await Almacen.meta("cuenta");
     cuenta=c&&c.sesion&&c.claves?c:null;
+    esps=new Map(cuenta?((await Almacen.meta("espacios_claves"))||[]).map(({id,...e})=>[id,e]):[]);
   }
   async function iniciar(){
     if(!disponible) return;
@@ -564,7 +874,8 @@ window.AscensoSync=(()=>{
         if(cuenta&&await sesionGuardada(cuenta)) return;
         await cargarCuenta(); detener(); arrancar();
       }
-      if(d.tipo==="pregunta"&&lider) canal.postMessage({tipo:"estado",info:informe()});      // una pestaña recién abierta pregunta cómo va
+      if(d.tipo==="pregunta"&&lider) canal.postMessage({tipo:"estado",info:informe()});
+      if(d.tipo==="presencia"||d.tipo==="presentes") presencia.deCanal(d);      // una pestaña recién abierta pregunta cómo va
       if(d.tipo==="estado") clearTimeout(tRelevo);              // la pestaña que sincroniza está viva
       if(d.tipo==="estado"&&!lider&&d.info){ estado=d.info.estado; detalle=d.info.detalle; pendientes=d.info.pendientes; if(d.info.guardado) guardado=d.info.guardado; document.dispatchEvent(new CustomEvent("ascenso:sync",{detail:informe()})); }
     };
@@ -598,5 +909,10 @@ window.AscensoSync=(()=>{
   }
 
   return {disponible, LIMITE_ARCHIVO, iniciar, informe, crearCuenta, entrar, activar, cancelarEntrada, salir, cambiarContrasena, pedirEnlace, recuperar,
-          dispositivos, renombrarDispositivo, quitarDispositivo, sincronizarAhora:()=>{ fallos=0; pedirCiclo(0); }, sesionDe};
+          dispositivos, renombrarDispositivo, quitarDispositivo, sincronizarAhora:()=>{ fallos=0; pedirCiclo(0); }, sesionDe,
+          // Ramas compartidas
+          compartir, crearInvitacion, leerEnlace, verInvitacion, aceptarInvitacion, miembros, cambiarRol, quitarMiembro,
+          invitaciones, anularInvitacion, dejarDeCompartir, salirDeRama, actualizarRamas:()=>paraPersona(cargarEspacios),
+          compartirDisponible:()=>compartirDisponible, conCuenta:()=>!!cuenta,
+          presencia:d=>presencia.poner(d), presentes:()=>presencia.lista()};
 })();

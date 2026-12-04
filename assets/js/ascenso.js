@@ -273,6 +273,145 @@ const DOW = ["L","M","X","J","V","S","D"];
 const DEFAULT_PLAN = ["climb","strength","climb","climb","rest","strength","climb"];
 
 let state = cleanState({});
+// ---- Ramas compartidas (con cuenta): las da el servidor local en «espacios», fuera de «state» ----
+// [{id, rol: dueno|editor|lector, propio, raiz:{tipo: nodo|mapa, mapa, nodo}, titulo, colocada:{mapa,padre}|null}]
+let ramas=[];
+const ponerRamas=r=>{ ramas=Array.isArray(r&&r.espacios)?r.espacios:[]; document.dispatchEvent(new CustomEvent("ascenso:ramas")); };
+// La rama a la que pertenece un nodo: la de su raíz más cercana o, si no, la del mapa entero compartido
+function ramaDeNodo(id){
+  let x=id, g=0;
+  while(x&&state.mnodes[x]&&g++<500){ const r=ramas.find(r=>r.raiz.tipo==="nodo"&&r.raiz.nodo===x); if(r) return r; x=state.mnodes[x].parent; }
+  const n=state.mnodes[id]; return n?ramas.find(r=>r.raiz.tipo==="mapa"&&r.raiz.mapa===n.map)||null:null;
+}
+const ramaDeNivel=(mid,nivel)=>nivel?ramaDeNodo(nivel):ramas.find(r=>r.raiz.tipo==="mapa"&&r.raiz.mapa===mid)||null;
+// El mapa que es una rama: un mapa compartido entero, o el de una rama recibida que no está colocada en otro
+const ramaDelMapa=mid=>ramas.find(r=>r.raiz.mapa===mid&&(r.raiz.tipo==="mapa"||(!r.propio&&!r.colocada)))||null;
+const soloLectura=r=>!!r&&!r.propio&&r.rol==="lector";
+// Lo que se ve en este nivel del mapa no se puede ampliar: una rama de solo lectura, o el primer nivel del mapa de
+// una rama recibida (fuera de la rama no hay nada que compartir)
+function nivelCerrado(mid,nivel){
+  if(soloLectura(ramaDeNivel(mid,nivel))) return true;
+  const r=!nivel&&ramaDelMapa(mid); return !!r&&!r.propio&&r.raiz.tipo==="nodo";
+}
+
+// ---- A la vez: quién está dentro de una rama compartida ----
+// Cada pestaña cuenta a los demás de la rama (cifrado, ver sync.js) qué libreta tiene abierta y si escribe en ella;
+// los demás ven su inicial en ese nodo del mapa y, en la libreta, «Ana está escribiendo aquí».
+let presentes=[];                 // [{espacio, quien, nombre, nodo, escribiendo}] (sin esta pestaña)
+let presEnviada="null", escribiendoAhora=false, tEscribe=null;
+const inicialDe=n=>([...String(n||"").trim()][0]||"?").toUpperCase();
+const nombreDe=p=>p.nombre||"Alguien";
+// Un color fijo para cada persona (sale de su nombre), para reconocerla de un vistazo
+const colorDe=p=>{ let h=0; for(const ch of nombreDe(p)) h=(h*31+ch.codePointAt(0))>>>0; return M_COLORS[h%(M_COLORS.length-1)]; };
+const listaNombres=ps=>{ const n=[...new Set(ps.map(nombreDe))]; return n.length<=1?n.join(""):n.slice(0,-1).join(", ")+" y "+n[n.length-1]; };
+function presenciaPropia(){
+  if(boardsView.hidden||document.hidden) return null;
+  const mid=curMapId(); if(!mid||!state.maps[mid]) return null;
+  const s=noteSubject(), nodo=s.kind==="node"?s.id:null;
+  const r=nodo?ramaDeNodo(nodo):(ramaDeNivel(mid,mapLevel)||ramaDelMapa(mid));
+  if(!r) return null;
+  const nombre=window.AscensoCompartir&&AscensoCompartir.miNombre?AscensoCompartir.miNombre():"";
+  return {espacio:r.id,nodo,escribiendo:!!nodo&&escribiendoAhora&&!soloLectura(r),nombre};
+}
+function avisarPresencia(){
+  if(!window.AscensoSync||!AscensoSync.presencia||!ramas.length&&presEnviada==="null") return;
+  const d=presenciaPropia(), k=JSON.stringify(d);
+  if(k===presEnviada) return;
+  presEnviada=k; AscensoSync.presencia(d);
+}
+// Escribir en la libreta (o en su título) cuenta como «escribiendo» hasta 5 s después de la última tecla
+document.addEventListener("input",e=>{
+  if(!e.target.closest||!e.target.closest("#mv-note")) return;
+  escribiendoAhora=true; clearTimeout(tEscribe); tEscribe=setTimeout(()=>{ escribiendoAhora=false; avisarPresencia(); },5000);
+  avisarPresencia();
+});
+document.addEventListener("focusout",e=>{ if(escribiendoAhora&&e.target.closest&&e.target.closest("#mv-note")){ escribiendoAhora=false; clearTimeout(tEscribe); setTimeout(avisarPresencia,0); } });
+document.addEventListener("visibilitychange",()=>avisarPresencia());
+setInterval(avisarPresencia,1500);
+document.addEventListener("ascenso:presencia",e=>{ presentes=Array.isArray(e.detail&&e.detail.lista)?e.detail.lista:[]; pintarPresentes(); });
+// Las personas que hay en un nodo o dentro de él, vistas desde un nivel del mapa: nodo de ese nivel → personas
+function presentesPorNodo(mid,nivel){
+  const m=new Map();
+  for(const p of presentes){
+    let x=p.nodo, g=0;
+    while(x&&state.mnodes[x]&&g++<500){
+      const n=state.mnodes[x];
+      if(n.map===mid&&(n.parent||null)===(nivel||null)){ if(!m.has(x)) m.set(x,[]); m.get(x).push(p); break; }
+      x=n.parent;
+    }
+  }
+  return m;
+}
+const puntosHTML=ps=>ps.slice(0,4).map(p=>`<i class="pres-punto${p.escribiendo?" escribe":""}" style="--c:${colorDe(p)}" title="${esc(nombreDe(p))}${p.escribiendo?" · escribiendo":""}">${esc(inicialDe(nombreDe(p)))}</i>`).join("")+(ps.length>4?`<i class="pres-punto mas">+${ps.length-4}</i>`:"");
+function pintarPresentes(){
+  // En la libreta: quién la tiene abierta y quién escribe en ella
+  const el=document.getElementById("mn-presentes");
+  if(el){
+    const s=noteSubject(), aqui=s.kind==="node"?presentes.filter(p=>p.nodo===s.id):[];
+    const escriben=aqui.filter(p=>p.escribiendo);
+    el.hidden=!aqui.length;
+    el.innerHTML=aqui.length?`${puntosHTML(aqui)}<span></span>`:"";
+    if(aqui.length) el.querySelector("span").textContent=escriben.length
+      ?`${listaNombres(escriben)} ${escriben.length>1?"están":"está"} escribiendo aquí`
+      :`${listaNombres(aqui)} ${new Set(aqui.map(nombreDe)).size>1?"tienen":"tiene"} abierta esta libreta`;
+    el.classList.toggle("escribe",!!escriben.length);
+  }
+  // En la píldora de la rama: las iniciales de quién está dentro
+  for(const b of document.querySelectorAll(".mv-rama[data-mrama]")){
+    let q=b.querySelector(".mv-quien");
+    const ps=presentes.filter(p=>p.espacio===b.dataset.mrama);
+    if(!ps.length){ if(q) q.remove(); continue; }
+    if(!q){ q=document.createElement("span"); q.className="mv-quien"; b.appendChild(q); }
+    const unicos=[...new Map(ps.map(p=>[p.quien,p])).values()];
+    q.innerHTML=puntosHTML(unicos);
+    b.title="Compartida · dentro: "+listaNombres(unicos);
+  }
+  if(typeof MG!=="undefined"&&MG) mgDraw();
+}
+// Si llega un cambio de otra persona a la libreta que se está escribiendo, no se pisa lo que se escribe: se avisa
+// y se puede ver su versión. Si no, gana el último guardado (como entre dispositivos).
+let avisoLibreta=null;            // {nodo, notas, titulo} de la versión de la que ya se ha avisado
+async function revisarLibretaAbierta(intento=0){
+  const a=document.activeElement, box=document.getElementById("mv-note");
+  if(!LOCAL||!box||!a||!box.contains(a)||!(a.isContentEditable||a.id==="mn-title")) return;
+  const s=noteSubject(); if(s.kind!=="node"||!ramaDeNodo(s.id)) return;
+  if(guardadoEnCurso()){ if(intento<20) setTimeout(()=>revisarLibretaAbierta(intento+1),300); return; }
+  let remote; try{ remote=await api("GET","estado"); }catch(e){ return; }
+  const r=remote.mnodes&&remote.mnodes[s.id], antes=synced&&synced.mnodes&&synced.mnodes[s.id], mio=state.mnodes[s.id];
+  if(!r||!antes||!mio||noteSubject().id!==s.id) return;
+  if(r.notes===antes.notes&&r.title===antes.title) return;                 // el cambio era de otra cosa
+  if(r.notes===mio.notes&&r.title===mio.title) return;
+  if(avisoLibreta&&avisoLibreta.nodo===s.id&&avisoLibreta.notas===r.notes&&avisoLibreta.titulo===r.title) return;
+  const ps=presentes.filter(p=>p.nodo===s.id), r2=ramaDeNodo(s.id), otros=presentes.filter(p=>p.espacio===(r2&&r2.id));
+  const quien=ps.find(p=>p.escribiendo)||ps[0]||(new Set(otros.map(nombreDe)).size===1?otros[0]:null);
+  avisoLibreta={nodo:s.id,notas:r.notes,titulo:r.title,texto:`${quien?nombreDe(quien):"Otra persona"} ha cambiado esta libreta`,cerrado:false};
+  pintarAvisoLibreta();
+}
+function pintarAvisoLibreta(){
+  const box=document.getElementById("mv-note"), texto=avisoLibreta&&!avisoLibreta.cerrado&&avisoLibreta.texto;
+  if(!box) return;
+  if(!texto){ const v=box.querySelector(".mn-cambio"); if(v) v.remove(); return; }
+  let t=box.querySelector(".mn-cambio");
+  if(!t){ t=document.createElement("div"); t.className="mn-cambio"; t.setAttribute("role","status");
+    const head=box.querySelector(".mn-head"); if(head) head.after(t); else box.prepend(t); }
+  t.innerHTML=`<span></span><button type="button" class="mn-cambio-ver" data-versuversion>Ver su versión</button><button type="button" class="mn-cambio-x" data-cerraraviso aria-label="Seguir con la mía" title="Seguir con la mía">×</button>`;
+  t.querySelector("span").textContent=texto;
+}
+// «Ver su versión»: se deja lo que se estaba escribiendo sin guardar y se pasa a la versión que ha llegado
+function verSuVersion(){
+  const a=avisoLibreta; avisoLibreta=null;
+  const n=a&&state.mnodes[a.nodo]; if(!n) return;
+  clearTimeout(saveSoonT); saveSoonT=null;
+  n.notes=a.notas; n.title=a.titulo;
+  if(synced&&synced.mnodes&&synced.mnodes[a.nodo]){ synced.mnodes[a.nodo].notes=a.notas; synced.mnodes[a.nodo].title=a.titulo; }
+  escribiendoAhora=false; mNoteEditing=false;
+  if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+  renderMapNote(); mgDraw();
+  refrescarDatos();
+}
+document.addEventListener("ascenso:datos-externos",()=>revisarLibretaAbierta());
+// Los botones del aviso no quitan el foco de la libreta (así no se repinta bajo el dedo antes del clic)
+document.addEventListener("mousedown",e=>{ if(e.target.closest&&e.target.closest(".mn-cambio button")) e.preventDefault(); });
 let sel = new Date(); sel.setHours(0,0,0,0);
 
 
@@ -1731,15 +1870,19 @@ function mapViewHTML(mid,m){
   const crumbs=`<button type="button" class="mv-crumb${mapLevel?"":" cur"}" data-mlevel="">${esc(m.title)}</button>`+
     path.map((nid,i)=>`<span class="mv-sep">/</span><button type="button" class="mv-crumb${i===path.length-1?" cur":""}" data-mlevel="${nid}">${esc(state.mnodes[nid].title)}</button>`).join("");
   const solo = mapLevel && !levelNodes(mid,mapLevel).length;
-  return `<div class="mv" style="--acc:${m.color}">
+  // La de este nivel, la del mapa o la de un nodo de este nivel que es la raíz de una rama
+  const rama=ramaDeNivel(mid,mapLevel)||ramaDelMapa(mid)||ramas.find(r=>{ const n=r.raiz.tipo==="nodo"&&state.mnodes[r.raiz.nodo]; return n&&n.map===mid&&(n.parent||null)===(mapLevel||null); }), recibido=ramaDelMapa(mid)&&!ramaDelMapa(mid).propio;
+  const pildora=rama?`<button type="button" class="mv-rama${soloLectura(rama)?" lectura":""}" data-mrama="${rama.id}" title="Compartida: quién está y qué puede hacer">${ICON_COMPARTIR}<span>${rama.propio?"Compartida":soloLectura(rama)?"Solo lectura":"Puede editar"}</span></button>`:"";
+  return `<div class="mv${nivelCerrado(mid,mapLevel)?" cerrado":""}" style="--acc:${m.color}">
     <div class="mv-head">
       <nav class="mv-crumbs" aria-label="Ruta"><span class="mv-root">Mapas</span><span class="mv-sep">/</span>${crumbs}</nav>
       <span class="bd-sp"></span>
+      ${pildora}
       <span class="mv-acc-l">Acento</span>
       <div class="swatches mv-acc">${M_COLORS.map(c=>`<button type="button" class="sw" data-macc="${c}" aria-pressed="${c===m.color}" style="--c:${c}" aria-label="Color de acento"></button>`).join("")}</div>
       <button type="button" class="bfav" data-mfav="${mid}" aria-pressed="${m.fav}" aria-label="${m.fav?"Quitar de favoritos":"Marcar como favorito"}">★</button>
       <div class="menu-wrap"><button type="button" class="bd-more" data-menu="map" aria-label="Opciones del mapa" aria-expanded="${openMenuKey==="map"}">⋯</button>
-        ${openMenuKey==="map"?`<div class="bmenu" role="menu"><button type="button" class="bm-item" data-mexport>Exportar como imagen (PNG)</button><button type="button" class="bm-item danger" data-delmap>Eliminar mapa</button></div>`:""}</div>
+        ${openMenuKey==="map"?`<div class="bmenu" role="menu">${window.AscensoCompartir?`<button type="button" class="bm-item" data-mcompartir="">Compartir el mapa…</button>`:""}<button type="button" class="bm-item" data-mexport>Exportar como imagen (PNG)</button>${recibido?`<button type="button" class="bm-item danger" data-mrama="${ramaDelMapa(mid).id}">Salir de la rama…</button>`:`<button type="button" class="bm-item danger" data-delmap>Eliminar mapa</button>`}</div>`:""}</div>
       <div class="mv-help-wrap"><button type="button" class="mv-help-btn" data-mhelp aria-label="Comandos y atajos" aria-expanded="${mHelpOpen}" title="Comandos y atajos (?)">?</button>
         ${mHelpOpen?helpHTML():""}</div>
     </div>
@@ -1765,6 +1908,7 @@ function mapViewHTML(mid,m){
 // Se marcan con el marcador de la libreta de un nodo y aparecen en una fila fina bajo la cabecera del mapa
 // (de todos los mapas) y en el menú de tableros y mapas. Mantener pulsado (o clic derecho) uno lo quita.
 // Se guardan en el perfil (se sincronizan) como una lista de ids, en el orden en que se añadieron.
+const ICON_COMPARTIR='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="2.4"/><circle cx="17.5" cy="6" r="2.4"/><circle cx="17.5" cy="18" r="2.4"/><path d="M8.2 10.9l7.1-3.7M8.2 13.1l7.1 3.7"/></svg>';
 const ICON_MARCADOR='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10a1 1 0 0 1 1 1V21l-6-4-6 4V4.5a1 1 0 0 1 1-1z"/></svg>';
 const accesos=()=>((state.perfil&&state.perfil.accesos)||[]).filter(id=>state.mnodes[id]&&state.maps[state.mnodes[id].map]);
 const esAcceso=id=>accesos().includes(id);
@@ -2572,23 +2716,28 @@ function renderMapNoteNow(){
     return;
   }
   const s=noteSubject(); if(!s.o) return;
+  // En una rama de solo lectura la libreta se lee, no se escribe
+  const leer=s.kind==="node"&&soloLectura(ramaDeNodo(s.id));
+  if(leer) mNoteEditing=false;
   const ch=childrenIndex();
   const c = s.kind==="map" ? Object.values(state.mnodes).filter(n=>n.map===s.id).length : descCount(s.id,ch);
   const meta = (c?`${c} ${c===1?"nodo":"nodos"} dentro`:"Sin subnodos") + (s.kind==="node"?` · brillo ${GLOW_NAMES[glowLevel(nodeLoad(s.id,ch))]}`:"");
-  const colors = s.kind==="node" ? `<span class="mn-sp"></span><span>Color</span>
+  const colors = s.kind==="node"&&!leer ? `<span class="mn-sp"></span><span>Color</span>
       <button type="button" class="sw auto" data-ncolor="" aria-pressed="${!s.o.color}" aria-label="Automático: el acento del mapa" title="Automático: el acento del mapa"></button>
       ${M_COLORS.map(cc=>`<button type="button" class="sw" data-ncolor="${cc}" aria-pressed="${cc===s.o.color}" style="--c:${cc}" aria-label="Color del nodo"></button>`).join("")}` : "";
-  const addSub = s.kind==="node" && s.id===mapLevel && !(ch[s.id]||[]).length;
-  NP.rico=s.o.mode==="texto"&&!!window.AscensoTexto;
+  const addSub = s.kind==="node" && s.id===mapLevel && !(ch[s.id]||[]).length && !leer;
+  NP.rico=!leer&&s.o.mode==="texto"&&!!window.AscensoTexto;
   const modo=`<div class="mn-modo" role="radiogroup" aria-label="Modo de la libreta"><button type="button" role="radio" data-nmodo="texto" aria-checked="${NP.rico}" title="Texto con formato y barra de herramientas">Texto</button><button type="button" role="radio" data-nmodo="" aria-checked="${!NP.rico}" title="Markdown">MD</button></div>`;
   box.innerHTML=`<div class="mn-head">
       <input type="text" class="mn-title" id="mn-title" maxlength="${s.kind==="map"?80:120}" aria-label="Título">
+      ${s.kind==="node"&&window.AscensoCompartir?`<button type="button" class="mn-acceso mn-compartir" data-mcompartir="${s.id}" title="Compartir este nodo y lo que cuelga de él" aria-label="Compartir">${ICON_COMPARTIR}</button>`:""}
       ${s.kind==="node"?`<button type="button" class="mn-acceso" data-macceso="${s.id}" aria-pressed="${esAcceso(s.id)}" title="${esAcceso(s.id)?"Quitar de los accesos rápidos":"Añadir a los accesos rápidos"}" aria-label="Acceso rápido">${ICON_MARCADOR}</button>`:""}
-      ${modo}
+      ${leer?`<span class="mn-lectura" title="Te la han compartido para leer">Solo lectura</span>`:modo}
       <label class="mn-page" title="Escribe un número para ir a esa página">Página
         <input type="number" id="mn-pg" min="1" value="1" aria-label="Página actual"> de <b id="mn-pgs">1</b></label>
     </div>
-    <div class="mn-meta"><span>${meta}</span><span class="mn-key">${keyName("Ctrl+I")}: índice</span><label class="mn-addimg" title="${keyName("Añadir imágenes (también puedes pegarlas con Ctrl+V")} o arrastrarlas)">+ Imagen<input type="file" id="mn-file" accept="image/*" multiple hidden></label><span class="mn-count" id="mn-count" hidden></span>${colors}</div>
+    <div class="mn-meta"><span>${meta}</span><span class="mn-key">${keyName("Ctrl+I")}: índice</span>${leer?"":`<label class="mn-addimg" title="${keyName("Añadir imágenes (también puedes pegarlas con Ctrl+V")} o arrastrarlas)">+ Imagen<input type="file" id="mn-file" accept="image/*" multiple hidden></label>`}<span class="mn-count" id="mn-count" hidden></span>${colors}</div>
+    <div class="mn-presentes" id="mn-presentes" aria-live="polite" hidden></div>
     ${addSub?`<button type="button" class="mn-addsub" data-maddsub>+ Añadir subnodos</button>`:""}
     ${NP.rico?`<div class="rc-cab">${AscensoTexto.barraHTML()}</div>`:""}
     <div class="mn-body" id="mn-body">
@@ -2600,12 +2749,15 @@ function renderMapNoteNow(){
       <div class="mn-index" id="mn-index" hidden></div>
     </div>`;
   document.getElementById("mn-title").value=s.o.title;
+  if(leer) document.getElementById("mn-title").readOnly=true;
   if(NP.rico){
     const ed=document.getElementById("mn-text");
     AscensoTexto.pintar(ed,s.o.notes); NP.srcLen=s.o.notes.length;
     AscensoTexto.montar(ed,box.querySelector(".rc-barra"),{limite:n=>{ if((NP.srcLen||0)+n>LIMITE_LIBRETA){ noteCount(LIMITE_LIBRETA); return true; } return false; }});
   } else if(mNoteEditing){ const ed=document.getElementById("mn-text"); edRender(ed,s.o.notes); NP.srcLen=s.o.notes.length; }
   npMount(s); noteCount(s.o.notes.length);
+  if(avisoLibreta&&avisoLibreta.nodo!==s.id) avisoLibreta=null;
+  pintarAvisoLibreta(); pintarPresentes(); avisarPresencia();
 }
 
 // ======================================================================
@@ -3275,6 +3427,7 @@ function mgDraw(){
   if(focus){ near.add(focus); for(const [,l] of links){ if(l.a===focus) near.add(l.b); if(l.b===focus) near.add(l.a); } }
   const anim=!reduceMotion(), nowMs=performance.now(), now=nowMs/1000;
   const dragging=new Set(MG.drag?MG.drag.ids:[]);
+  const pres=presentes.length?presentesPorNodo(mid,mapLevel):null;
   // Posición animada: un pequeño vaivén distinto para cada nodo (no afecta a la posición guardada)
   const ap=id=>{ const p=posOf(id); if(!anim||p.x==null||dragging.has(id)) return p; const ph=phaseOf(id);
     return {x:p.x+Math.cos(now*.55+ph)*1.6, y:p.y+Math.sin(now*.7+ph*1.3)*2.2}; };
@@ -3314,6 +3467,15 @@ function mgDraw(){
       ctx.strokeStyle=col; ctx.lineWidth=2.4/c.z; ctx.setLineDash([4/c.z,3/c.z]); ctx.beginPath(); ctx.arc(p.x,p.y,r+16,0,7); ctx.stroke(); ctx.setLineDash([]); }
     if(c.z>.6||g>=2||hi||sel||MG.dropTarget===id){ ctx.globalAlpha=vis; ctx.fillStyle=hi||sel?ink:muted; ctx.textAlign="center";
       ctx.font=`${hi||sel?600:500} ${Math.round(13/Math.max(c.z,.75))}px ${font}`; ctx.fillText(n.title,p.x,p.y+r+16); }
+    // Quién tiene abierta la libreta de este nodo (o de algo que cuelga de él): un puntito con su inicial
+    const aqui=pres&&pres.get(id);
+    if(aqui){ const u=[...new Map(aqui.map(q=>[q.quien,q])).values()].slice(0,3), rad=7.5/Math.max(c.z,.75);
+      u.forEach((q,i)=>{ const x=p.x+r*.75+rad*(1+i*1.7), y=p.y-r*.75-rad*.6;
+        ctx.globalAlpha=1; ctx.fillStyle=colorDe(q); ctx.beginPath(); ctx.arc(x,y,rad,0,7); ctx.fill();
+        ctx.strokeStyle=v("--bg")||"#fff"; ctx.lineWidth=1.5/c.z; ctx.stroke();
+        if(q.escribiendo){ ctx.strokeStyle=colorDe(q); ctx.globalAlpha=anim?.35+.35*Math.sin(now*4):.6; ctx.lineWidth=1.4/c.z; ctx.beginPath(); ctx.arc(x,y,rad+3/c.z,0,7); ctx.stroke(); moving=true; }
+        ctx.globalAlpha=1; ctx.fillStyle="#fff"; ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.font=`700 ${Math.round(rad*1.15)}px ${font}`;
+        ctx.fillText(inicialDe(nombreDe(q)),x,y+.5); ctx.textBaseline="alphabetic"; }); }
   }
   ctx.globalAlpha=1; ctx.setTransform(dpr,0,0,dpr,0,0);
   if(MG.rect){ const R=MG.rect, x=Math.min(R.x0,R.x1), y=Math.min(R.y0,R.y1), w=Math.abs(R.x1-R.x0), h=Math.abs(R.y1-R.y0);
@@ -3718,10 +3880,13 @@ function bindCanvas(cv){
 // ---- Exportar el nivel actual del mapa como imagen PNG ----
 // Se dibuja aparte, entero (aunque no quepa en pantalla), al doble de resolución, con el título y la ruta arriba,
 // todos los nombres visibles y los mismos colores y brillos que en Ascenso. Se descarga a la carpeta de descargas.
-function exportMapPNG(){
-  const mid=curMapId(), m=state.maps[mid]; if(!m) return;
-  const lv=levelNodes(mid,mapLevel).filter(([,n])=>n.x!=null), zonas=levelZones(mid,mapLevel);
-  if(!lv.length&&!zonas.length){ mvToast("Este nivel no tiene nodos que exportar",false); return; }
+// Dibuja un nivel de un mapa (sus nodos, hilos y áreas, con título y ruta) en un lienzo; null si está vacío.
+// Lo usan la imagen PNG del mapa y la copia en HTML de una rama.
+const rutaNivel=nivel=>{ const p=[]; let x=nivel; while(x&&state.mnodes[x]){ p.unshift(x); x=state.mnodes[x].parent; } return p; };
+function dibujarNivel(mid,nivel){
+  const m=state.maps[mid]; if(!m) return null;
+  const lv=levelNodes(mid,nivel).filter(([,n])=>n.x!=null), zonas=levelZones(mid,nivel);
+  if(!lv.length&&!zonas.length) return null;
   const css=getComputedStyle(document.documentElement), v=k=>css.getPropertyValue(k).trim();
   const ink=v("--ink"), muted=v("--muted"), line=v("--line"), bg=getComputedStyle(document.querySelector(".mv-body")||document.body).backgroundColor;
   const font=getComputedStyle(document.body).fontFamily, serif=getComputedStyle(document.querySelector("h1,.brand")||document.body).fontFamily;
@@ -3739,7 +3904,7 @@ function exportMapPNG(){
   const c=cv.getContext("2d"); c.scale(S,S);
   c.fillStyle=bg&&bg!=="rgba(0, 0, 0, 0)"?bg:"#ffffff"; c.fillRect(0,0,W,H);
   // Cabecera: título y ruta
-  const ruta=[m.title,...levelPath().map(id=>state.mnodes[id].title)];
+  const ruta=[m.title,...rutaNivel(nivel).map(id=>state.mnodes[id].title)];
   c.fillStyle=ink; c.textAlign="left"; c.textBaseline="alphabetic";
   c.font=`600 22px ${serif}`; c.fillText(ruta[ruta.length-1],pad,pad+6);
   c.fillStyle=muted; c.font=`13px ${font}`;
@@ -3761,7 +3926,13 @@ function exportMapPNG(){
     if((ch[k.id]||[]).length){ c.strokeStyle=muted; c.lineWidth=1.3; c.beginPath(); c.arc(p.x,p.y,k.r+3.5,0,7); c.stroke(); }
     c.fillStyle=ink; c.font=`500 13px ${font}`; c.textAlign="center"; c.fillText(p.title,p.x,p.y+k.r+16);
   }
-  const name=ruta.join(" - ").replace(/[\\/:*?"<>|]+/g,"").slice(0,120)||"Mapa";
+  cv.ruta=ruta; return cv;
+}
+function exportMapPNG(){
+  const mid=curMapId(); if(!state.maps[mid]) return;
+  const cv=dibujarNivel(mid,mapLevel);
+  if(!cv){ mvToast("Este nivel no tiene nodos que exportar",false); return; }
+  const name=cv.ruta.join(" - ").replace(/[\\/:*?"<>|]+/g,"").slice(0,120)||"Mapa";
   cv.toBlob(blob=>{
     if(!blob){ mvToast("No se pudo crear la imagen",false); return; }
     const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=`Mapa - ${name}.png`;
@@ -3781,6 +3952,8 @@ bvBody.addEventListener("click",e=>{
   if(q("[data-nmcancel]")){ e.stopImmediatePropagation(); nbMapOpen=false; renderBoards(); return; }
   if((el=q(".mcard[data-map]"))){ e.stopImmediatePropagation(); if(!bJustDragged) setMap(el.dataset.map); return; }
   if(!curMapId()) return;
+  if(q("[data-versuversion]")){ verSuVersion(); return; }
+  if(q("[data-cerraraviso]")){ if(avisoLibreta) avisoLibreta.cerrado=true; pintarAvisoLibreta(); return; }
   if(q("[data-mhelp]")){ toggleHelp(); return; }
   if((el=q("[data-mlevel]"))){ goLevel(el.dataset.mlevel||null); return; }
   if((el=q("[data-irnodo]"))){ irANodo(el.dataset.irnodo); return; }
@@ -3788,6 +3961,10 @@ bvBody.addEventListener("click",e=>{
     if(alternarAcceso(id)) mvToast(esAcceso(id)?`«${n.title}» añadido a los accesos rápidos`:`«${n.title}» quitado de los accesos rápidos`,false); return; }
   if((el=q("[data-macc]"))){ mRemember(); state.maps[curMapId()].color=el.dataset.macc; boardsChanged(); return; }
   if(q("[data-mexport]")){ openMenuKey=null; renderBoards(); exportMapPNG(); return; }
+  if((el=q("[data-mrama]"))){ const r=ramas.find(r=>r.id===el.dataset.mrama); if(openMenuKey){ openMenuKey=null; renderBoards(); }
+    if(r&&window.AscensoCompartir){ flushSave(); AscensoCompartir.abrir(curMapId(),r.raiz.tipo==="nodo"?r.raiz.nodo:null); } return; }
+  if((el=q("[data-mcompartir]"))){ const id=el.dataset.mcompartir||null; if(openMenuKey){ openMenuKey=null; renderBoards(); }
+    flushSave(); AscensoCompartir.abrir(curMapId(),id); return; }
   if((el=q("[data-delmap]"))){ armDelete(el,()=>deleteMap(curMapId()),"Pulsa otra vez para eliminar el mapa"); return; }
   if((el=q("[data-mtool]"))){ const k=el.dataset.mtool;
     if(k==="new"){ const c=cam(); createNode((MG.W/2-c.ox)/c.z+(Math.random()-.5)*60, (MG.H/2-c.oy)/c.z+(Math.random()-.5)*60, mSel); }
@@ -4855,6 +5032,8 @@ function saveNow(){ if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; sync
 document.addEventListener("visibilitychange",()=>{ if(document.hidden) saveNow(); });
 window.addEventListener("pagehide",saveNow);
 // Envía a la base de datos solo lo que ha cambiado
+const RECHAZO_RAMA=/rama compartida|solo lectura|sal de (él|ella)/;
+let rechazoRama=null;
 async function sync(){
   if(syncing){ syncAgain=true; return; }
   syncing=true; clearTimeout(retryTimer);
@@ -4897,6 +5076,10 @@ async function sync(){
     if(!errores.length){
       setStatus("Guardado "+DONDE+".");
       document.dispatchEvent(new Event("ascenso:guardado"));
+    } else if(errores.every(e=>RECHAZO_RAMA.test(e.message))){
+      // Lo que no permiten las reglas de una rama compartida no se reintenta: se deshace (se vuelve a leer lo guardado)
+      setStatus("Guardado "+DONDE+".");
+      rechazoRama=errores[0].message;
     } else {
       const e=errores[0];
       const why = e instanceof TypeError ? "el servidor no está en marcha" : e.message;
@@ -4906,6 +5089,11 @@ async function sync(){
   }finally{
     syncing=false;
     if(syncAgain){ syncAgain=false; sync(); }
+    if(rechazoRama){
+      const m=rechazoRama; rechazoRama=null;
+      if(document.getElementById("mv-graph")) mvToast(m.charAt(0).toUpperCase()+m.slice(1),false);
+      refrescarDatos();
+    }
   }
 }
 
@@ -4947,7 +5135,7 @@ async function init(){
         serverMsg="El servidor de Ascenso que está en marcha es de una versión anterior y no puede guardar todo. Cierra Ascenso, espera un minuto y vuelve a abrirlo.";
         throw new Error("servidor antiguo");
       }
-      state=cleanState(remote);
+      state=cleanState(remote); ponerRamas(remote);
       attMeta=remote.att&&typeof remote.att==="object"?remote.att:{};
       synced=snapshot(); online=true;
       // Tableros que solo están en este navegador (creados mientras no se guardaban en la base de datos):
@@ -5003,7 +5191,7 @@ async function refrescarDatos(){
       await api("POST","importar",snapshot()); await AscensoLocal.marcarSemilla();
       remote=await api("GET","estado");
     }
-    state=cleanState(remote);
+    state=cleanState(remote); ponerRamas(remote);
     attMeta=remote.att&&typeof remote.att==="object"?remote.att:{};
     synced=snapshot();
     renderAll(); renderBoards(); renderCal();
@@ -5011,6 +5199,17 @@ async function refrescarDatos(){
   finally{ refrescando=false; }
 }
 document.addEventListener("ascenso:datos-externos",refrescarDatos);
+// Volver a leer todo ya (tras compartir, aceptar o colocar una rama): primero se termina de guardar lo pendiente
+async function recargarYa(){
+  if(!LOCAL||!online) return;
+  flushSave(); saveNow();
+  for(let i=0;i<200&&guardadoEnCurso();i++) await new Promise(r=>setTimeout(r,25));
+  const remote=await api("GET","estado");
+  state=cleanState(remote); ponerRamas(remote);
+  attMeta=remote.att&&typeof remote.att==="object"?remote.att:{};
+  synced=snapshot(); refrescoPendiente=false;
+  renderAll(); renderBoards(); renderCal();
+}
 setInterval(()=>{ if(refrescoPendiente) refrescarDatos(); },1200);
 document.addEventListener("focusout",()=>{ if(refrescoPendiente) setTimeout(refrescarDatos,150); });
 // Versión clásica: aviso al servidor de que la ventana sigue abierta (y otro al volver a verla, tras minimizarla

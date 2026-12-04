@@ -64,7 +64,7 @@ No ejecuta el SQL: de eso se encarga `sql.test.mjs`.
 
 Usa un **proyecto de pruebas aparte**, no el de uso diario: la prueba escribe datos en la cuenta.
 
-1. Crea el proyecto y ejecuta en él `supabase/migraciones/001_inicial.sql` (como explica el README).
+1. Crea el proyecto y ejecuta en él `supabase/migraciones/001_inicial.sql` y `002_compartir.sql` (como explica el README).
 2. Abre Ascenso apuntando a ese proyecto, crea una cuenta de pruebas y confirma el email.
 3. Lanza la prueba con sus datos (solo la clave publicable; nunca la `service_role`):
 

@@ -95,6 +95,40 @@ dicen de cuál son), y en el menú de tableros y mapas, bajo «Accesos rápidos�
 nivel y su libreta abiertos. Para quitarlo, vuelve a tocar el marcador o mantén pulsado el acceso (clic derecho
 en el ordenador), con «Deshacer». Se guardan en el perfil y se sincronizan; si el nodo se borra, su acceso desaparece.
 
+**Compartir una rama.** El botón de compartir junto al título de la libreta de un nodo (o «Compartir el mapa…» en
+el ⋯ del mapa) abre la hoja «Compartir» para ese nodo y todo lo que cuelga de él: hijos, nietos… con sus libretas.
+**Enviar copia (HTML)** genera un único archivo para leer, que se abre en cualquier navegador o móvil sin Ascenso
+y se puede imprimir como PDF: arriba el dibujo del mapa, después un índice y cada nodo con su libreta (las
+imágenes, fórmulas y diagramas van dentro del archivo; las ramas se pliegan sin JavaScript; claro u oscuro según
+el sistema). En el móvil se abre el panel de compartir; en el ordenador se descarga «‹título› · Ascenso.html».
+Es una copia: no cambia si luego editas el mapa. El archivo no lleva ningún script y su CSP no le deja cargar nada
+de fuera.
+
+**Colaborar en una rama** (con cuenta). Una rama compartida (o un mapa entero, si se comparte desde el ⋯ del mapa)
+la ven y, si tienen permiso, la editan otras cuentas de Ascenso a la vez. Quien la recibe la ve como un mapa suyo,
+solo con esa rama (nada de lo que hay alrededor), y puede colocarla dentro de otro mapa suyo, bajo el nodo que
+quiera; lo que cree dentro sigue siendo de la rama. Con **«Puede editar»** se puede hacer todo dentro de la rama
+salvo mover o borrar su raíz o sacar nodos de ella; con **«Solo lectura»**, nada, y eso lo impone el servidor.
+Quien comparte puede sacar un nodo de la rama (deja de verse para los demás), quitar a alguien (ya no recibe nada
+nuevo; lo que ya tenía en su dispositivo se le borra la próxima vez que se conecte) o dejar de compartir.
+Todo se hace en la hoja «Compartir» › **Colaborar**: elige el permiso, cuándo caduca el enlace (7 días, 30 días o
+nunca) y si es de un solo uso, y envía el enlace. Ahí mismo se ve quién está, se cambia su permiso, se le quita, se
+anulan los enlaces activos o se deja de compartir. Quien abre el enlace ve «Ana te invita a “Mecánica” · Puede
+editar» y, al unirse, se le abre la rama. En la cabecera del mapa, una píldora («Compartida», «Puede editar» o
+«Solo lectura») lleva a esa hoja, donde quien la recibió puede **colocarla dentro de otro mapa** (y volver a su
+propio mapa) o **salir de la rama**.
+**A la vez.** Mientras alguien tiene abierta una libreta de la rama, los demás ven su inicial en ese nodo del mapa
+(y en la píldora de la cabecera) y, en la libreta, «Bea tiene abierta esta libreta» o «Bea está escribiendo aquí».
+Lo que cambian los demás aparece solo: el mapa se redibuja y una libreta que no estás escribiendo se actualiza sin
+más. Si llega un cambio de la libreta que estás escribiendo, no se toca lo que escribes: sale el aviso «Bea ha
+cambiado esta libreta» con **«Ver su versión»** (deja lo tuyo sin guardar y pasa a la suya) o × para seguir con
+la tuya. Gana el último guardado, como entre tus dispositivos. La presencia va por Realtime de Supabase en un canal
+por rama cuyo nombre sale de la clave de la rama y **cifrada con esa clave**: el servidor solo ve que alguien envía
+algo, y no se guarda en ninguna parte.
+Cada rama tiene **su propia clave**, que el servidor nunca ve: viaja en el enlace de invitación, detrás de «#»
+(esa parte de una dirección no se envía a ningún servidor), y cada miembro la guarda cifrada con su propia clave.
+El servidor solo ve quién está en cada rama, con qué permiso, y contenido cifrado.
+
 **Áreas de color.** Con **«+ Área»** se añade una zona de color (rectángulo, cuadrado, óvalo o círculo) para
 delimitar partes del mapa, con su título y, al lado, cuántos nodos hay dentro (por ejemplo «Terminados · 12»).
 Al seleccionar un área aparece arriba del mapa su **panel**: título, forma, color, bloqueo, más opciones
@@ -283,8 +317,13 @@ Solo hace falta si quieres sincronizar. Paso a paso:
 2. **Ejecuta la migración**: *SQL Editor → New query*, pega el contenido de
    `supabase/migraciones/001_inicial.sql` y pulsa *Run*. Crea las tablas, las reglas de acceso (RLS), el
    almacén privado de imágenes y libros y activa los avisos en tiempo real. Se puede ejecutar más de una vez.
-3. **Comprueba Realtime**: en *Database → Publications*, la publicación `supabase_realtime` debe incluir la tabla
-   `cambios` (la migración ya la añade).
+   Después, igual, **`supabase/migraciones/002_compartir.sql`**: añade lo necesario para compartir ramas de los
+   mapas con otras cuentas. Sin ella todo lo demás funciona igual; solo «Colaborar» avisa de que falta.
+3. **Comprueba Realtime**: en *Database → Publications*, la publicación `supabase_realtime` debe incluir las tablas
+   `cambios` y `cambios_espacio` (las migraciones ya las añaden).
+   Para ver quién está dentro de una rama se usan canales de *Broadcast* públicos (lo que va por ellos está cifrado
+   y su nombre sale de la clave de la rama): deja activado «Allow public access» en *Realtime → Settings* (viene así).
+   Si lo desactivas, solo se pierde ese aviso; todo lo demás funciona igual.
 4. **Email de confirmación**: en *Authentication → Sign In / Providers → Email*, deja activado «Confirm email».
    En *Authentication → URL Configuration*, pon en **Site URL** la dirección de la aplicación
    (`https://<usuario>.github.io/<repositorio>/ascenso.html`) y añádela también en **Redirect URLs**. Ahí vuelven
@@ -357,6 +396,7 @@ assets/
   js/estadisticas.js      Estadísticas del perfil, zonas del cuerpo y descubrimientos
   js/objetivos.js         Objetivos con fecha: cómo van, calculado con los datos
   js/resumenes.js         Resúmenes de la semana, el mes y el año, y su imagen para compartir
+  js/compartir.js         Compartir una rama de un mapa: la copia en HTML para leer
   js/bloqueo.js           Bloqueo del dispositivo con PIN o huella (WebAuthn)
   js/texto.js             Modo «Texto» de las libretas: editor con formato y barra de herramientas
   js/figura.js            El Hombre y la Mujer de Vitruvio (SVG propio) y sus capas de detalle
