@@ -83,9 +83,13 @@ window.AscensoCompartir=(()=>{
     }
     for(const n of r.querySelectorAll(".ln-img")){
       const fila=document.createElement("div"); fila.className="imagenes";
-      for(const ref of imgRefs(n.dataset.src||"")){
+      // Las imágenes de una franja, en el orden en que se ven (de izquierda a derecha) y con su ancho
+      const refs=imgRefs(n.dataset.src||""), conSitio=refs.some(r=>r.x!=null);
+      if(conSitio) refs.sort((a,b)=>(a.x??0)-(b.x??0));
+      for(const ref of refs){
         const src=await imagenIncrustada(ref.id), f=document.createElement("figure");
         if(ref.w!=null&&ref.w<0.999) f.style.width=Math.round(ref.w*100)+"%";
+        if(conSitio&&ref===refs[0]&&ref.x>0.02) f.style.marginLeft=Math.round(ref.x*100)+"%";
         if(src){ const im=document.createElement("img"); im.src=src; im.alt=ref.cap||""; f.appendChild(im); }
         else { const p=document.createElement("p"); p.className="sin-imagen"; p.textContent="(imagen no disponible)"; f.appendChild(p); }
         if(ref.cap){ const c=document.createElement("figcaption"); c.textContent=ref.cap; f.appendChild(c); }
@@ -209,6 +213,7 @@ math{font-size:1.1em}
 .diagrama svg{max-width:100%;height:auto}
 .imagenes{display:flex;flex-wrap:wrap;gap:10px;margin:.6em 0}
 .imagenes figure{margin:0;flex:1 1 200px;max-width:100%}
+.imagenes figure[style*="width"]{flex:0 1 auto}
 .imagenes img{display:block;width:100%;height:auto;border-radius:8px}
 figcaption{font-size:.85rem;color:var(--suave);text-align:center;margin-top:4px}
 .sin-imagen{color:var(--suave);font-style:italic}

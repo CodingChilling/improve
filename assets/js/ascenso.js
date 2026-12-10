@@ -1976,9 +1976,11 @@ function helpHTML(){
       ["<code>| a | b |</code> + <code>| --- | --- |</code>","Tabla"],["<code>[texto](https://…)</code>","Enlace"],
       ["<code>$x^2$</code> · <code>$$ … $$</code>","Fórmula en línea · en bloque (LaTeX)"],["<code>```mermaid</code> … <code>```</code>","Diagrama"]]],
     ["Imágenes",[[K("Ctrl+V")+" con una captura o imagen copiada","Pegarla en la libreta"],["Arrastrar archivos a la libreta","Añadirlos donde los sueltes"],["Botón «+ Imagen»","Elegir archivos (en el móvil, también la cámara)"],
-      ["Varias a la vez","Quedan en fila"],["Arrastrar la imagen","Moverla a cualquier sitio de la libreta"],["Escribir al lado","El texto ocupa el hueco que deja la imagen (en el lado con más sitio)"],["Arrastrar su esquina","Hacerla más grande o más pequeña"],
-      ["Barra sobre la imagen","Pie de foto, ver en grande y quitar"],["Clic en la imagen","Verla en grande (rueda: zoom)"],
-      [K("Retroceso")+" justo detrás","Quitar la imagen ("+K("Ctrl+Z")+" la devuelve)"]]],
+      ["Varias a la vez","Quedan en fila"],["Arrastrar la imagen","Moverla a cualquier sitio de la libreta"],["Soltarla junto a otras","Comparten la misma franja (tantas como quieras)"],
+      ["Escribir al lado","El texto ocupa el hueco libre más ancho entre las imágenes"],["Arrastrar su esquina","Hacerla más grande o más pequeña"],
+      ["Barra sobre la imagen","Pie de foto, ver en grande y quitar"],["Clic en la imagen","Seleccionarla y verla en grande (rueda: zoom); en el móvil, un toque la selecciona y otro la amplía"],
+      [K("Supr")+" con una imagen seleccionada","Quitar solo esa («Deshacer» la devuelve)"],[K("Retroceso")+" justo detrás","Seleccionar la imagen de al lado (otra vez, la quita)"],
+      [K("Ctrl+V")+" con una imagen seleccionada","La nueva va a su misma franja"]]],
   ];
   return `<div class="mv-help" role="dialog" aria-label="Comandos y atajos">
     <div class="mh-head"><b>Comandos y atajos</b><span>${K("?")} para abrir y cerrar</span></div>
@@ -2274,14 +2276,33 @@ function imgBlock(line, W, lh, L){
   let cells;
   if(n>1 && refs.every(r=>r.w==null&&r.x==null)){              // varias recién pegadas: en fila, a partes iguales
     const w=(W-gap*(n-1))/n; cells=refs.map((r,k)=>{ const [cw,h]=fit(r,w); return {...r, w:cw, h, x:k*(w+gap)}; });
-  } else cells=refs.map(r=>{ const [w,h]=fit(r,W*(r.w??1)); const x=r.x!=null?Math.min(r.x*W,W-w):(W-w)/2; return {...r, w, h, x:Math.max(0,x)}; });
+  } else { cells=refs.map(r=>{ const [w,h]=fit(r,W*(r.w??1)); const x=r.x!=null?Math.min(r.x*W,W-w):(W-w)/2; return {...r, w, h, x:Math.max(0,x)}; });
+    if(n>1) sinSolapes(cells,W,gap); }
+  cells.forEach((c,k)=>{ c.k=k; });                              // su sitio en la línea (para la barra y la selección)
   const imgH=Math.max(...cells.map(c=>c.h));
   return {cells, imgH, rows:Math.ceil((imgH+12)/lh)+capRows, capRows, maxH, W};
+}
+// Varias imágenes en la misma franja no se montan: si no caben, se reducen todas por igual; si se pisan, la de la
+// derecha se corre (y, si se sale, vuelven hacia la izquierda). Cambia x (y w, h) de cada celda, no su orden.
+function sinSolapes(cells,W,gap){
+  const total=cells.reduce((a,c)=>a+c.w,0)+gap*(cells.length-1);
+  if(total>W){ const k=Math.max(0.05,(W-gap*(cells.length-1))/cells.reduce((a,c)=>a+c.w,0)); for(const c of cells){ c.w*=k; c.h*=k; } }
+  const ord=[...cells].sort((a,b)=>a.x-b.x);
+  for(let i=1;i<ord.length;i++){ const p=ord[i-1]; if(ord[i].x<p.x+p.w+gap) ord[i].x=p.x+p.w+gap; }
+  for(let i=ord.length-1;i>=0;i--){ const lim=i===ord.length-1?W:ord[i+1].x-gap; if(ord[i].x+ord[i].w>lim) ord[i].x=Math.max(0,lim-ord[i].w); }
+}
+// El hueco libre más ancho de una franja de imágenes (en píxeles): {a, b} — el texto va de a a b
+function huecoLibre(cells,W){
+  const iv=cells.map(c=>[c.x-IMG_GAP,c.x+c.w+IMG_GAP]).sort((p,q)=>p[0]-q[0]);
+  let best={a:0,b:0}, desde=0;
+  for(const [a,b] of iv){ if(a-desde>best.b-best.a) best={a:desde,b:a}; desde=Math.max(desde,b); }
+  if(W-desde>best.b-best.a) best={a:desde,b:W};
+  return {a:Math.max(0,best.a), b:Math.min(W,best.b)};
 }
 function imgBlockHTML(b, srcLine, lh){ return `<div class="mi-row" style="height:${b.rows*lh}px">${cellsHTML(b,lh)}</div>`; }
 function cellsHTML(b, lh){
   return b.cells.map((c,k)=>`
-    <figure class="mi-cell${NP.newImgs&&NP.newImgs.has(c.id)?" mi-new":""}" data-ref="${k}" style="left:${c.x}px;width:${c.w}px">
+    <figure class="mi-cell${NP.newImgs&&NP.newImgs.has(c.id)?" mi-new":""}${c.w<140?" estrecha":""}" data-ref="${c.k??k}" style="left:${c.x}px;width:${c.w}px">
       ${attMeta[c.id]?`<img src="${imgURL(c.id)}" data-adj="${esc(c.id)}" alt="${esc(c.cap)}" style="height:${c.h}px" draggable="false" loading="lazy" title="Arrastra para moverla · clic para verla en grande">`
                      :`<div class="mi-missing" style="height:${c.h}px">Imagen no disponible</div>`}
       ${b.capRows?`<figcaption style="height:${lh}px">${esc(c.cap)}</figcaption>`:""}
@@ -2358,29 +2379,36 @@ function edSetCaret(el,line,col){
 }
 
 // ---- Imágenes flotantes: a un lado, con el texto en el hueco libre ----
-function floatHTML(b, lh, W){
-  let side="left", ml=0, mr=0, fw=W, shift=0;
-  if(b.cells.length===1){ const c=b.cells[0], toRight=c.x+c.w/2<W/2;   // si la imagen está a la izquierda, el texto va a su derecha
-    const free=toRight?W-(c.x+c.w)-IMG_GAP:c.x-IMG_GAP;
-    if(free>=80){ fw=c.w; if(toRight){ side="left"; ml=c.x; mr=IMG_GAP; } else { side="right"; mr=W-c.x-c.w; ml=IMG_GAP; } shift=c.x; } }
-  const cells=b.cells.map(c=>({...c, x:c.x-shift}));
-  return {html:cellsHTML({...b, cells},lh), style:`float:${side};width:${fw}px;height:${b.rows*lh}px;margin:0 ${mr}px 0 ${ml}px`, rows:b.rows};
+// Las imágenes de una franja van en dos flotantes, uno a cada lado del hueco libre más ancho, y el texto de las
+// líneas siguientes ocupa ese hueco (aunque quede en medio). Cada lado mide lo que sus imágenes, así el texto pasa
+// por debajo del lado más bajo en cuanto acaba. Si el hueco es muy estrecho, la franja ocupa todo el ancho.
+const HUECO_MIN=80;
+function floatsHTML(b, lh, W){
+  const filas=cs=>cs.length?Math.ceil((Math.max(...cs.map(c=>c.h))+12)/lh)+b.capRows:0;
+  const h=huecoLibre(b.cells,W), uno=(st,rows,cs)=>`<div class="mi-float" data-rows="${rows}" style="${st};height:${rows*lh}px">${cellsHTML({...b,cells:cs},lh)}</div>`;
+  if(h.b-h.a<HUECO_MIN) return uno(`float:left;width:${W}px`,b.rows,b.cells.map(c=>({...c})));
+  const izq=b.cells.filter(c=>c.x+c.w<=h.a+0.5), der=b.cells.filter(c=>!izq.includes(c));
+  let out="";
+  if(izq.length) out+=uno(`float:left;width:${h.a}px`,filas(izq),izq);
+  if(der.length) out+=uno(`float:right;width:${W-h.b}px`,filas(der),der.map(c=>({...c,x:c.x-h.b})));
+  return out;
 }
 function renderFloats(el){
   const anchors=el.querySelectorAll(".ln-img"); if(!anchors.length) return;
   const lh=parseFloat(getComputedStyle(el).lineHeight)||24, L=Math.max(3,Math.round(NP.pageH/lh)), W=el.clientWidth;
-  anchors.forEach(a=>{ const f=floatHTML(imgBlock(a.dataset.src,W,lh,L),lh,W);
-    a.innerHTML=`<div class="mi-float" data-rows="${f.rows}" style="${f.style}">${f.html}</div>`; });
-  layoutFloats(el);
+  anchors.forEach(a=>{ a.innerHTML=floatsHTML(imgBlock(a.dataset.src,W,lh,L),lh,W); });
+  layoutFloats(el); marcarImagen();
 }
 // Ninguna imagen cruza el salto entre tramos: si no cabe en lo que queda, baja entera al siguiente
 function layoutFloats(el){
+  // (los dos lados de una franja bajan juntos: el de la derecha nunca queda más arriba que el de la izquierda)
   const fl=[...el.querySelectorAll(".mi-float")]; if(!fl.length) return;
   const lh=parseFloat(getComputedStyle(el).lineHeight)||24, L=Math.max(3,Math.round(NP.pageH/lh));
   fl.forEach(f=>{ f.style.marginTop="0px"; });
   const base=()=>el.getBoundingClientRect().top-el.scrollTop;
-  for(const f of fl){
-    const row=Math.round((f.getBoundingClientRect().top-base())/lh), rows=+f.dataset.rows, inT=row%L;
+  for(const a of el.querySelectorAll(".ln-img")){
+    const fs=[...a.querySelectorAll(":scope > .mi-float")]; if(!fs.length) continue;
+    const f=fs[0], row=Math.round((f.getBoundingClientRect().top-base())/lh), rows=Math.max(...fs.map(x=>+x.dataset.rows)), inT=row%L;
     if(inT && inT+rows>L) f.style.marginTop=(L-inT)*lh+"px";
   }
 }
@@ -2406,9 +2434,8 @@ function edKeydown(e){
   if(e.key==="Delete"&&c.col===lines[c.line].length&&here&&here.nextSibling&&here.nextSibling.classList&&here.nextSibling.classList.contains("ln-img")) anchor=here.nextSibling;
   if(!anchor) return;
   e.preventDefault();
-  const r=document.createRange(); r.selectNode(anchor); sel.removeAllRanges(); sel.addRange(r);
-  document.execCommand("delete");
-  mvToast("Imagen quitada (Ctrl+Z la devuelve)");
+  // No se borra la franja entera: se selecciona la imagen más cercana y la siguiente pulsación quita solo esa
+  imagenJunto(anchor,e.key==="Backspace"?"ultima":"primera");
 }
 function edBeforeInput(e){
   const t=e.inputType||"";
@@ -2461,6 +2488,25 @@ async function addImagesToNote(files, where){
     ? imgRefText({cap:"", id:ids[0], w:Math.min(1,(attMeta[ids[0]].w/dpr)/Wn), x:where&&where.x!=null?Math.min(Math.max(0,where.x-(attMeta[ids[0]].w/dpr)/Wn/2),1):undefined})
     : ids.map(id=>`![](imagen:${id})`).join(" ");
   const lines=s.o.notes.split("\n");
+  // Sobre una franja de imágenes (soltadas encima, pegadas con el ratón encima o con una de ellas seleccionada):
+  // se suman a esa franja, en los huecos libres; las que no caben van a una franja nueva justo debajo
+  if(where&&where.fila!=null&&isImgLine(lines[where.fila]||"")&&NP.el){
+    const g=noteGeom(), dest=celdasFraccion(where.fila,g), resto=[];
+    let x=where.x!=null?where.x:null;
+    for(const id of ids){
+      const nat=Math.min(1,(attMeta[id].w/dpr)/g.W), w=ids.length>1?Math.min(nat,0.3):nat;
+      const pos=colocarEnFila(dest,w,x!=null?Math.max(0,x-w/2):null,g.W);
+      if(pos){ dest.push({cap:"",id,...pos}); x=pos.x+pos.w+w/2+IMG_GAP/g.W; } else resto.push(id);
+    }
+    mRemember();
+    lines[where.fila]=imgLineText(dest);
+    if(resto.length) lines.splice(where.fila+1,0,resto.map(id=>`![](imagen:${id})`).join(" "));
+    s.o.notes=lines.join("\n").slice(0,LIMITE_LIBRETA); save();
+    NP.newImgs=new Set(ids); setTimeout(()=>{ NP.newImgs=null; },1600);
+    renderMapNote(); if(MG) mgDraw();
+    mvToast(ids.length===1?"Imagen añadida junto a las otras":ids.length+" imágenes añadidas");
+    return true;
+  }
   let at;                                                  // índice de la línea nueva
   if(where && where.caret!=null){
     let rest=where.caret, li=0; while(li<lines.length-1 && rest>lines[li].length){ rest-=lines[li].length+1; li++; }
@@ -2490,9 +2536,10 @@ bvBody.addEventListener("paste",e=>{
     return;
   }
   e.preventDefault(); e.stopPropagation();
+  const sel=filaSeleccionada(); if(sel!=null){ addImagesToNote(files,{fila:sel}); return; }
   if(inEd&&NP.rico){ const li=AscensoTexto.lineaDelCursor(ed); addImagesToNote(files,{line:li??lastVisibleSrcLine()}); return; }
   const p=inEd?edCaretPos(ed):null;
-  addImagesToNote(files,p!=null?{caret:p}:{line:hoverSrcLine()??lastVisibleSrcLine()});
+  addImagesToNote(files,p!=null?{caret:p}:{line:hoverSrcLine()??lastVisibleSrcLine(), fila:filaBajoRaton()});
 });
 // Con el foco en el mapa, una imagen pegada va a la libreta que se ve al lado
 document.addEventListener("paste",e=>{
@@ -2500,11 +2547,13 @@ document.addEventListener("paste",e=>{
   const files=[...(e.clipboardData&&e.clipboardData.files||[])].filter(f=>f.type.startsWith("image/"));
   if(!files.length) return;
   e.preventDefault(); e.stopImmediatePropagation();
-  addImagesToNote(files,{line:hoverSrcLine()??lastVisibleSrcLine()});
+  addImagesToNote(files,{line:hoverSrcLine()??lastVisibleSrcLine(), fila:filaSeleccionada()??filaBajoRaton()});
 },true);
 // Línea de los apuntes bajo el ratón, si está sobre la libreta (para pegar justo ahí)
 let noteHover=null;
 bvBody.addEventListener("pointermove",e=>{ const b=e.target.closest&&e.target.closest("#mn-body"); noteHover=b?{y:e.clientY, t:performance.now()}:null; });
+const filaBajoRaton=()=>noteHover&&performance.now()-noteHover.t<=8000?filaEn(noteHover.y):null;
+const filaSeleccionada=()=>NP.imgSel&&NP.imgSel.key===NP.key?NP.imgSel.line:null;
 function hoverSrcLine(){
   if(!noteHover||performance.now()-noteHover.t>8000||!NP.el) return null;
   const c=lineTops().filter(t=>t.top-NP.el.scrollTop<=noteHover.y-NP.el.getBoundingClientRect().top);
@@ -2527,12 +2576,13 @@ bvBody.addEventListener("drop",e=>{
   const el=NP.el; let line=null;
   if(el.id==="mn-text"){ const y=e.clientY-el.getBoundingClientRect().top+el.scrollTop; for(const t of edLineTops(el)) if(t.top<=y) line=t.line; }
   else { for(const n of el.querySelectorAll("[data-line]")){ if(n.getBoundingClientRect().top<=e.clientY) line=+n.dataset.line; } }
-  const W=el.clientWidth; addImagesToNote(e.dataTransfer.files,{line, x:W?(e.clientX-el.getBoundingClientRect().left)/W:null});
+  const W=el.clientWidth; addImagesToNote(e.dataTransfer.files,{line, fila:filaEn(e.clientY), x:W?(e.clientX-el.getBoundingClientRect().left)/W:null});
 });
 // Botón «Imagen» de la libreta (en el móvil abre también la cámara)
 bvBody.addEventListener("change",e=>{
   if(e.target.id!=="mn-file") return;
-  const ed=document.getElementById("mn-text");
+  const ed=document.getElementById("mn-text"), sel=filaSeleccionada();
+  if(sel!=null){ addImagesToNote(e.target.files,{fila:sel}); e.target.value=""; return; }
   if(ed&&NP.rico){ const li=AscensoTexto.lineaDelCursor(ed); addImagesToNote(e.target.files,{line:li??lastVisibleSrcLine()}); e.target.value=""; return; }
   const p=ed?edCaretPos(ed):null;
   addImagesToNote(e.target.files, p!=null?{caret:p}:{line:lastVisibleSrcLine()});
@@ -2548,13 +2598,58 @@ function editImageRef(srcLine, k, fn){
   if(refs.length) lines[srcLine]=imgLineText(refs); else lines.splice(srcLine,1);
   s.o.notes=lines.join("\n"); save(); renderMapNote(); if(MG) mgDraw();
 }
+// ---- Imagen seleccionada: se ven su barra y su esquina (también en el móvil) y Supr o Retroceso la quitan ----
+// NP.imgSel = {key: libreta, line: línea de los apuntes, k: posición en su franja}
+function celdaDe(line,k){
+  const el=NP.el; if(!el) return null;
+  for(const a of el.querySelectorAll(".ln-img")) if(hostLine(a)===line) return a.querySelector(`.mi-cell[data-ref="${k}"]`);
+  return null;
+}
+function marcarImagen(){
+  const el=NP.el; if(!el) return;
+  for(const c of el.querySelectorAll(".mi-cell.sel")) c.classList.remove("sel");
+  const s=NP.imgSel; if(!s) return;
+  if(s.key!==NP.key){ NP.imgSel=null; return; }
+  const c=celdaDe(s.line,s.k); if(c) c.classList.add("sel"); else NP.imgSel=null;
+}
+function seleccionarImagen(line,k){ NP.imgSel={key:NP.key,line,k}; marcarImagen(); }
+function soltarImagen(){ if(NP.imgSel){ NP.imgSel=null; marcarImagen(); } }
+// Junto a una franja de imágenes (Retroceso justo detrás o Supr justo delante): en vez de borrar la franja entera,
+// se selecciona la imagen más cercana; la siguiente pulsación quita solo esa. host: el .ln-img; cual: "ultima"|"primera"
+function imagenJunto(host,cual){
+  if(!host||!host.classList||!host.classList.contains("ln-img")) return false;
+  const refs=imgRefs(host.dataset.src||""); if(!refs.length) return false;
+  const cells=[...host.querySelectorAll(".mi-cell")].map(c=>({k:+c.dataset.ref, x:c.getBoundingClientRect().left}));
+  cells.sort((a,b)=>a.x-b.x);
+  const k=cells.length?(cual==="primera"?cells[0].k:cells[cells.length-1].k):(cual==="primera"?0:refs.length-1);
+  seleccionarImagen(hostLine(host),k);
+  const c=celdaDe(hostLine(host),k); if(c) c.scrollIntoView({block:"nearest"});
+  return true;
+}
+window.ascensoImagenJunto=imagenJunto;              // (lo usa también el modo Texto, en texto.js)
+function quitarImagenSeleccionada(){
+  const s=NP.imgSel; if(!s) return; NP.imgSel=null;
+  editImageRef(s.line,s.k,()=>null); mvToast("Imagen quitada");
+}
+// El teclado, antes que nada (también antes que el Supr del mapa, que borraría nodos)
+window.addEventListener("keydown",e=>{
+  if(!NP.imgSel||document.querySelector(".lbx")) return;              // (con la imagen ampliada, el teclado es suyo)
+  if(!NP.el||!document.body.contains(NP.el)||!celdaDe(NP.imgSel.line,NP.imgSel.k)){ NP.imgSel=null; return; }
+  if(e.target.closest&&e.target.closest("input,textarea,.mi-capin")&&!e.target.closest("#mn-text")) return;
+  if(e.key==="Delete"||e.key==="Backspace"){ e.preventDefault(); e.stopPropagation(); quitarImagenSeleccionada(); return; }
+  if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); soltarImagen(); return; }
+  if(e.key==="Enter"){ const c=celdaDe(NP.imgSel.line,NP.imgSel.k), img=c&&c.querySelector("img"); e.preventDefault(); e.stopPropagation(); if(img) openLightbox(img.src,img.alt); return; }
+  if(!e.ctrlKey&&!e.metaKey&&!/^(Shift|Control|Alt|Meta|CapsLock|Tab)$/.test(e.key)) soltarImagen();   // al seguir escribiendo
+},true);
+// Tocar fuera de las imágenes las deja sin seleccionar
+document.addEventListener("pointerdown",e=>{ if(NP.imgSel&&!(e.target.closest&&e.target.closest(".mi-cell,.mv-toast,.lbx,.mn-addimg"))) soltarImagen(); },true);
 bvBody.addEventListener("click",e=>{
   const tb=e.target.closest&&e.target.closest(".mi-tb"), cell=e.target.closest&&e.target.closest(".mi-cell");
   if(!cell) return;
   e.stopImmediatePropagation();
   if(!tb) return;                        // pulsar la imagen se gestiona al soltar el ratón (ampliar o mover)
   const host=cell.closest(".ln-img"), srcLine=hostLine(host), k=+cell.dataset.ref;
-  if(e.target.closest("[data-idel]")){ editImageRef(srcLine,k,()=>null); mvToast("Imagen quitada"); return; }
+  if(e.target.closest("[data-idel]")){ NP.imgSel=null; editImageRef(srcLine,k,()=>null); mvToast("Imagen quitada"); return; }
   if(e.target.closest("[data-izoom]")){ const img=cell.querySelector("img"); if(img) openLightbox(img.src,img.alt); return; }
   if(e.target.closest("[data-icap]")){
     const cur=imgRefs(noteSubject().o.notes.split("\n")[srcLine]||"")[k]; if(!cur) return;
@@ -2584,6 +2679,38 @@ function lineTops(){
   }
   return out.sort((a,b)=>a.top-b.top);
 }
+// Franjas de imágenes de la libreta: línea de los apuntes y alto que ocupan (en el contenido, desde arriba)
+function filasDeImagen(){
+  const el=NP.el; if(!el) return [];
+  const base=el.getBoundingClientRect().top-el.scrollTop, out=[];
+  for(const a of el.querySelectorAll(".ln-img")){
+    const fs=[...a.querySelectorAll(":scope > .mi-float")]; if(!fs.length) continue;
+    const rs=fs.map(f=>f.getBoundingClientRect());
+    out.push({line:hostLine(a), top:Math.min(...rs.map(r=>r.top))-base, bottom:Math.max(...rs.map(r=>r.bottom))-base});
+  }
+  return out;
+}
+// La franja de imágenes que hay a esa altura de la pantalla (clientY), si hay alguna
+function filaEn(clientY){
+  const el=NP.el; if(!el||clientY==null) return null;
+  const y=clientY-el.getBoundingClientRect().top+el.scrollTop, f=filasDeImagen().find(f=>y>=f.top&&y<=f.bottom);
+  return f?f.line:null;
+}
+// Sitio para una imagen de ancho w (fracción del ancho) en una franja, lo más cerca posible de x: {x, w} o null.
+// Si no cabe entera en ningún hueco, se encoge al hueco más ancho (si mide al menos 60 px).
+function colocarEnFila(cells,w,x,W){
+  const g=IMG_GAP/W, ord=[...cells].sort((a,b)=>a.x-b.x), huecos=[];
+  let desde=0;
+  for(const c of ord){ if(c.x-g-desde>0) huecos.push([desde,c.x-g]); desde=Math.max(desde,c.x+c.w+g); }
+  if(1-desde>0) huecos.push([desde,1]);
+  let mejor=null;
+  for(const [a,b] of huecos) if(b-a>=w-1e-6){ const px=Math.min(Math.max(x??a,a),b-w); if(!mejor||Math.abs(px-(x??0))<Math.abs(mejor.x-(x??0))) mejor={x:px,w}; }
+  if(mejor) return mejor;
+  const ancho=huecos.sort((p,q)=>(q[1]-q[0])-(p[1]-p[0]))[0];
+  return ancho&&(ancho[1]-ancho[0])*W>=60?{x:ancho[0],w:ancho[1]-ancho[0]}:null;
+}
+// Celdas de una franja en fracciones del ancho (para guardarlas)
+const celdasFraccion=(line,g)=>currentCells(line,g).map(c=>({...c, w:c.w/g.W, x:c.x/g.W}));
 let IMGD=null;
 bvBody.addEventListener("pointerdown",e=>{
   const t=e.target;
@@ -2595,7 +2722,10 @@ bvBody.addEventListener("pointerdown",e=>{
   const r=cell.getBoundingClientRect(), img=cell.querySelector("img,.mi-missing"), a=attMeta[imgRefs(host.dataset.src||"")[+cell.dataset.ref]?.id]||{w:4,h:3};
   IMGD={mode:t.closest(".mi-rs")?"resize":"move", cell, img, host, srcLine:hostLine(host), k:+cell.dataset.ref,
         x0:e.clientX, y0:e.clientY, gx:e.clientX-r.left, gy:e.clientY-r.top, w0:r.width, left0:r.left-NP.el.getBoundingClientRect().left,
-        ratio:a.h/a.w, moved:false, edgeT:0};
+        ratio:a.h/a.w, moved:false, edgeT:0, raton:e.pointerType==="mouse"};
+  // Al agrandarla, no pasa de la imagen que tenga a su derecha en la misma franja
+  { const g=noteGeom(), cs=currentCells(IMGD.srcLine,g), yo=cs[IMGD.k];
+    if(yo){ IMGD.cx0=yo.x; IMGD.limR=Math.min(g.W,...cs.filter((c,i)=>i!==IMGD.k&&c.x>yo.x).map(c=>c.x-IMG_GAP)); } }
   document.addEventListener("pointermove",imgDragMove);
   document.addEventListener("pointerup",imgDragEnd,{once:true});
 },true);
@@ -2608,22 +2738,31 @@ function imgDragMove(e){
       Object.assign(d.ghost.style,{left:"0",top:"0",width:d.w0+"px"}); document.body.appendChild(d.ghost);
       d.cell.classList.add("mi-moving");
       d.mark=document.createElement("div"); d.mark.className="mi-drop"; document.getElementById("mn-body").appendChild(d.mark);
-      d.tops=lineTops();
+      d.tops=lineTops(); d.filas=filasDeImagen(); d.h0=d.cell.getBoundingClientRect().height;
     } }
   const g=noteGeom();
   if(d.mode==="resize"){
     // Mantiene la proporción; no pasa del ancho libre a su derecha ni del alto de un tramo
-    const maxW=Math.min(g.W-d.left0, g.maxH/d.ratio), w=Math.max(60,Math.min(maxW,d.w0+(e.clientX-d.x0)));
+    const maxW=Math.min(d.limR!=null?d.limR-d.cx0:g.W-d.left0, g.maxH/d.ratio), w=Math.max(60,Math.min(maxW,d.w0+(e.clientX-d.x0)));
     d.w=w; d.cell.style.width=w+"px"; if(d.img) d.img.style.height=w*d.ratio+"px";
     d.cell.classList.add("mi-resizing"); return;
   }
   // Mover: la imagen sigue al ratón; la marca muestra dónde quedará (al principio de la línea más cercana)
   d.ghost.style.transform=`translate(${e.clientX-d.gx}px,${e.clientY-d.gy}px)`;
   const er=g.el.getBoundingClientRect(), topY=e.clientY-d.gy-er.top+g.el.scrollTop;
-  let best=d.tops[0]; for(const t of d.tops) if(Math.abs(t.top-topY)<Math.abs(best.top-topY)) best=t;
-  d.target=best.line; d.x=Math.max(0,Math.min(g.W-d.w0,e.clientX-d.gx-er.left));
-  Object.assign(d.mark.style,{top:(best.top-g.el.scrollTop)+"px", left:d.x+"px", width:d.w0+"px"});
-  d.mark.hidden=best.top-g.el.scrollTop<0||best.top-g.el.scrollTop>NP.pageH;
+  d.x=Math.max(0,Math.min(g.W-d.w0,e.clientX-d.gx-er.left));
+  // Con el centro de la imagen a la altura de otra franja de imágenes, se une a ella (junto a las demás)
+  const cy=topY+(d.h0||0)/2, fila=(d.filas||[]).find(f=>cy>=f.top&&cy<=f.bottom);
+  if(fila){
+    d.fila=fila.line; d.target=null; d.mark.classList.add("fila");
+    Object.assign(d.mark.style,{top:(fila.top-g.el.scrollTop)+"px", left:d.x+"px", width:d.w0+"px", height:Math.min(d.h0||0,fila.bottom-fila.top)+"px"});
+    d.mark.hidden=false;
+  } else {
+    let best=d.tops[0]; for(const t of d.tops) if(Math.abs(t.top-topY)<Math.abs(best.top-topY)) best=t;
+    d.fila=null; d.target=best.line; d.mark.classList.remove("fila");
+    Object.assign(d.mark.style,{top:(best.top-g.el.scrollTop)+"px", left:d.x+"px", width:d.w0+"px", height:""});
+    d.mark.hidden=best.top-g.el.scrollTop<0||best.top-g.el.scrollTop>NP.pageH;
+  }
   // Si el borde de arriba de la imagen sale por debajo del tramo (o por encima), pasa al siguiente (o al anterior)
   const now=performance.now(), gt=e.clientY-d.gy-er.top, edge=gt<-g.lh?-1:gt>NP.pageH-4?1:0;
   if(edge && now-d.edgeT>750){ d.edgeT=now; npGoScreen(NP.screen+edge); setTimeout(()=>{ if(IMGD===d) d.tops=lineTops(); },450); }
@@ -2631,7 +2770,15 @@ function imgDragMove(e){
 function imgDragEnd(e){
   const d=IMGD; IMGD=null; document.removeEventListener("pointermove",imgDragMove); document.body.classList.remove("img-dragging");
   if(!d) return;
-  if(!d.moved){ if(d.mode==="move"&&d.img&&d.img.tagName==="IMG") openLightbox(d.img.src,d.img.alt); return; }
+  if(!d.moved){
+    // Con el ratón, un clic la selecciona y la amplía; con el dedo, el primer toque la selecciona (barra y esquina
+    // a la vista) y el segundo la amplía
+    const ya=NP.imgSel&&NP.imgSel.line===d.srcLine&&NP.imgSel.k===d.k;
+    seleccionarImagen(d.srcLine,d.k);
+    if(d.mode==="move"&&d.img&&d.img.tagName==="IMG"&&(d.raton||ya)) openLightbox(d.img.src,d.img.alt);
+    return;
+  }
+  NP.imgSel=null;
   const g=noteGeom();
   if(d.mode==="resize"){
     const cells=currentCells(d.srcLine,g);
@@ -2639,6 +2786,7 @@ function imgDragEnd(e){
     commitCells(d.srcLine,cells); return;
   }
   if(d.ghost) d.ghost.remove(); if(d.mark) d.mark.remove();
+  if(d.fila!=null){ moverAFila(d.srcLine,d.k,d.fila,d.x/g.W,d.w0/g.W); return; }
   if(d.target==null){ renderMapNote(); return; }
   moveImage(d.srcLine,d.k,d.target,d.x/g.W,d.w0/g.W);
 }
@@ -2665,6 +2813,24 @@ function moveImage(srcLine,k,before,xFrac,wFrac){
   lines.splice(before,0,imgLineText([moved]));
   if(before===0){ lines.unshift(""); before++; }
   if(before===lines.length-1) lines.push("");
+  s.o.notes=lines.join("\n"); save();
+  NP.newImgs=new Set([moved.id]); setTimeout(()=>{ NP.newImgs=null; },1600);
+  renderMapNote(); if(MG) mgDraw();
+}
+
+// Lleva la imagen k de la línea srcLine a la franja de la línea fila (en x, con ancho w; si no cabe, al hueco más
+// cercano). Si en esa franja no hay sitio ni encogiéndola, va a una línea propia justo debajo.
+function moverAFila(srcLine,k,fila,xFrac,wFrac){
+  const s=noteSubject(), lines=s.o.notes.split("\n"), g=noteGeom();
+  const src=celdasFraccion(srcLine,g), moved=src[k]; if(!moved){ renderMapNote(); return; }
+  src.splice(k,1);
+  const dest=fila===srcLine?src:celdasFraccion(fila,g);
+  const pos=colocarEnFila(dest,wFrac,xFrac,g.W);
+  if(!pos){ if(fila===srcLine){ renderMapNote(); return; } moveImage(srcLine,k,fila+1,xFrac,wFrac); return; }
+  dest.push({...moved, ...pos});
+  mRemember();
+  lines[fila]=imgLineText(dest);
+  if(fila!==srcLine){ if(src.length) lines[srcLine]=imgLineText(src); else lines.splice(srcLine,1); }
   s.o.notes=lines.join("\n"); save();
   NP.newImgs=new Set([moved.id]); setTimeout(()=>{ NP.newImgs=null; },1600);
   renderMapNote(); if(MG) mgDraw();
