@@ -17,18 +17,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 1) Prepara los archivos y sube el paquete. Va en un trabajo aparte para que, cuando empieza la publicación, el
+  #    paquete ya esté cerrado y GitHub lo encuentre (en el mismo trabajo, a veces aún no aparece).
+  construir:
+    runs-on: ubuntu-latest
+    outputs:
+      artefacto: ${{ steps.nombre.outputs.artefacto }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar los archivos de la aplicación
+        run: python3 herramientas/generar.py --publicar _sitio
+      # Un nombre distinto en cada intento: si se repite la run entera, nunca hay dos paquetes con el mismo nombre
+      - id: nombre
+        run: echo "artefacto=github-pages-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _sitio
+          name: ${{ steps.nombre.outputs.artefacto }}
+
+  # 2) Publica el paquete. «Re-run failed jobs» repite solo este trabajo, con el paquete ya subido.
   publicar:
+    needs: construir
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.despliegue.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Preparar los archivos de la aplicación
-        run: python3 herramientas/generar.py --publicar _sitio
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: _sitio
       - id: despliegue
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.construir.outputs.artefacto }}
