@@ -3765,6 +3765,24 @@ body.is-resizing {
   border-radius: 50%;
   background: var(--acc);
 }
+/* Soltarla junto a las imágenes de otra franja */
+.mi-drop.fila {
+  border: 2px dashed var(--acc);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--acc) 12%, transparent);
+}
+.mi-drop.fila::before {
+  content: "Junto a las otras";
+  left: 6px;
+  top: 6px;
+  width: auto;
+  height: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
 body.img-dragging,
 body.img-dragging * {
   cursor: grabbing !important;
@@ -3815,10 +3833,28 @@ body.img-dragging * {
   transition: opacity 0.15s;
 }
 .mi-cell:hover .mi-tb,
+.mi-cell.sel .mi-tb,
 .mi-tb:focus-within {
   opacity: 1;
 }
+/* Imagen seleccionada (un toque, o Retroceso junto a ella): Supr la quita */
+.mi-cell.sel img,
+.mi-cell.sel .mi-missing {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+.mi-cell.sel .mi-rs {
+  opacity: 1;
+}
+/* En una imagen estrecha, la barra va encima, para que quepa */
+.mi-cell.estrecha .mi-tb {
+  top: auto;
+  bottom: calc(100% - 2px);
+  right: 0;
+}
 .mi-tb button {
+  flex: none;
+  white-space: nowrap;
   min-width: 26px;
   height: 26px;
   padding: 0 7px;
@@ -3926,9 +3962,20 @@ body.img-dragging * {
   cursor: default;
   white-space: normal;      /* el editor respeta los espacios del texto; dentro de la imagen, no */
 }
+/* Las imágenes van por encima del texto: las líneas que pasan por debajo de una franja nunca tapan la imagen, su
+   barra ni su esquina; y el hueco vacío de una franja no tapa el texto de al lado */
 .mi-float {
   position: relative;
+  z-index: 2;
   clear: both;
+  pointer-events: none;
+}
+/* El segundo lado de una franja (a la derecha del hueco) va a la misma altura que el primero */
+.mi-float + .mi-float {
+  clear: none;
+}
+.mi-float .mi-cell {
+  pointer-events: auto;
 }
 .mn-scroll::after {
   content: "";

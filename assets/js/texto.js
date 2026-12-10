@@ -194,6 +194,9 @@ window.AscensoTexto=(()=>{
   // Une el bloque b con el anterior (el cursor queda en la unión)
   function unirConAnterior(el,b){
     const prev=b.previousElementSibling; if(!prev) return;
+    // Junto a una franja de imágenes no se borra la franja: se selecciona la imagen más cercana (Supr o Retroceso
+    // otra vez la quitan; ver ascenso.js)
+    if(prev.classList.contains("ln-img")&&window.ascensoImagenJunto&&window.ascensoImagenJunto(prev,"ultima")) return;
     if(prev.classList.contains("ln-img")||prev.dataset.t==="hr"){
       const r=document.createRange(); r.selectNode(prev); const s=getSelection(); s.removeAllRanges(); s.addRange(r);
       document.execCommand("delete"); return;
@@ -220,7 +223,9 @@ window.AscensoTexto=(()=>{
     const b=bloqueDe(el,r.startContainer); if(!b||b.classList.contains("ln-img")) return;
     if(textoDespues(b,r).length) return;
     const n=b.nextElementSibling; if(!n) return;
-    ev.preventDefault(); unirConAnterior(el,n);
+    ev.preventDefault();
+    if(n.classList.contains("ln-img")){ if(window.ascensoImagenJunto) window.ascensoImagenJunto(n,"primera"); return; }
+    unirConAnterior(el,n);
   }
   // Atajos al escribir: «- », «* », «1. », «[] », «[x] », «# », «## », «> » al principio de un párrafo
   const ATAJOS=[[/^[-*+]$/,"ul"],[/^\d+[.)]$/,"ol"],[/^\[ ?\]$/,"ck"],[/^\[[xX]\]$/,"ck",true],[/^#$/,"h1"],[/^##$/,"h2"],[/^###$/,"h3"],[/^>$/,"cita"]];

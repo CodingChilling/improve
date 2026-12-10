@@ -89,6 +89,17 @@ dentro, su propio nivel con más nodos. El botón **?** del mapa muestra todos l
 - Por debajo, las dos guardan el mismo Markdown (el subrayado es `++así++`), así que se puede cambiar de modo en
   cualquier momento sin perder nada; el código, las tablas y las fórmulas se ven en Texto como texto tal cual.
 
+**Imágenes en las libretas.** Se pegan (Ctrl+V), se arrastran desde el explorador o se añaden con «+ Imagen».
+- **Tantas como quieras en la misma franja**: arrastra una imagen hasta la altura de otras y suéltala (se marca
+  «Junto a las otras»); se queda donde la sueltes o, si ahí no cabe, en el hueco libre más cercano, sin montarse
+  nunca sobre otra. Con una imagen seleccionada, lo que pegues o añadas va a su misma franja.
+- **El texto va en el hueco libre más ancho** de la franja, aunque esté en medio de dos imágenes; si no queda un
+  hueco de al menos 80 px, va debajo.
+- **El texto no estorba**: las imágenes, su barra (pie de foto, ver en grande, quitar) y su esquina de tamaño
+  quedan siempre por encima del texto. Un clic (en el móvil, un toque) **selecciona** la imagen y deja a la vista
+  sus opciones; Supr o Retroceso quitan solo esa, con «Deshacer». Retroceso justo detrás de una franja (o Supr justo
+  delante) ya no borra la franja: selecciona la imagen más cercana, y otra pulsación la quita.
+
 **Accesos rápidos.** El marcador (🔖) junto al título de la libreta de un nodo lo añade a los **accesos rápidos**
 (hasta 30). Aparecen en una fila fina bajo la cabecera del mapa, con los de todos los mapas (los de otro mapa
 dicen de cuál son), y en el menú de tableros y mapas, bajo «Accesos rápidos». Tocar uno lleva al nodo, con su
