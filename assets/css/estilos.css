@@ -4799,6 +4799,49 @@ body.img-dragging * {
   }
 }
 
+/* Aviso de que no hay conexión: sale 3 segundos y se va solo */
+.aviso-red {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, 8px);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 9px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  box-shadow: 0 14px 36px -18px rgba(0, 0, 0, 0.55);
+  font-size: 0.9rem;
+  color: var(--ink);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.aviso-red[hidden] {
+  display: none;
+}
+.aviso-red.ve {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.aviso-red .ar-punto {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--p-alta);
+}
+@media (prefers-reduced-motion: reduce) {
+  .aviso-red {
+    transition: none;
+  }
+}
+
 /* Aviso de versión nueva (aplicación instalada) */
 .aviso-version {
   position: fixed;
@@ -5176,7 +5219,8 @@ label,
   .boards {
     padding-bottom: calc(24px + var(--barra));
   }
-  .aviso-version {
+  .aviso-version,
+  .aviso-red {
     bottom: calc(12px + var(--barra) + env(safe-area-inset-bottom, 0px));
   }
   /* Al saltar a una sección desde la barra, el título no queda pegado arriba */

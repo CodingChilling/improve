@@ -49,6 +49,10 @@ test("sin conexión se ve todo lo de la cuenta, con la sesión guardada", async 
     await esperar(C, () => window.AscensoSync.informe().estado === "sin-conexion", null, { limite: 15000, que: "sabe que no hay conexión" });
     assert.equal((await informe(C)).email, EMAIL, "la sesión sigue ahí");
     assert.match(await C.locator("#status").textContent(), /Sin conexión/);
+    // Un aviso discreto dice que no hay conexión y se va solo a los 3 segundos; la app sigue en su sitio
+    await C.locator(".aviso-red.ve", { hasText: "Sin conexión" }).waitFor({ timeout: 2000 });
+    if (process.env.CAPTURAS) await C.screenshot({ path: process.env.CAPTURAS + "/aviso-red.png" });
+    await C.locator(".aviso-red").waitFor({ state: "hidden", timeout: 4500 });
     await C.locator("#board .task", { hasText: "Tarea de la cuenta" }).waitFor();
     // La imagen de la libreta y el libro, también sin red
     const url = await C.evaluate(async () => { window.AscensoLocal.urlAdjunto("img1"); await new Promise(r => setTimeout(r, 500)); return window.AscensoLocal.urlAdjunto("img1"); });

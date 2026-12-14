@@ -36,7 +36,25 @@ window.AscensoCuenta=(()=>{
   }
   // ascenso.js avisa de lo que diría él («Guardado en este dispositivo.»); con cuenta, manda el estado de la sincronización
   document.addEventListener("ascenso:estado",e=>{ base=e.detail; pintarEstado(); });
-  document.addEventListener("ascenso:sync",e=>{ info=e.detail; pintarEstado(); });
+  document.addEventListener("ascenso:sync",e=>{ info=e.detail; pintarEstado(); revisarRed(); });
+  // Al quedarse sin red (o abrir Ascenso sin ella) sale un aviso discreto unos segundos; el estado de abajo lo sigue diciendo.
+  // Mientras no vuelva la conexión, los reintentos («Sincronizando…» → «Sin conexión») no lo repiten.
+  let avisoRed=null, ocultarRed=0, avisado=false;
+  function revisarRed(){
+    if(info.estado==="sin-conexion"){ if(!avisado){ avisado=true; avisarSinRed(); } }
+    else if(info.estado==="sincronizado") avisado=false;
+  }
+  function avisarSinRed(){
+    if(!avisoRed){
+      avisoRed=document.createElement("div"); avisoRed.className="aviso-red"; avisoRed.setAttribute("role","status");
+      avisoRed.innerHTML='<span class="ar-punto" aria-hidden="true"></span><span><b>Sin conexión.</b> Lo que hagas se enviará al volver.</span>';
+      document.body.appendChild(avisoRed);
+    }
+    clearTimeout(ocultarRed); avisoRed.hidden=false;
+    requestAnimationFrame(()=>avisoRed.classList.add("ve"));
+    ocultarRed=setTimeout(()=>{ avisoRed.classList.remove("ve"); ocultarRed=setTimeout(()=>{ avisoRed.hidden=true; },250); },3000);
+  }
+  revisarRed();
   for(const id of ["status","bv-sync"]){
     const el=document.getElementById(id); if(!el) continue;
     el.classList.add("abre-cuenta"); el.setAttribute("role","button"); el.tabIndex=0;
