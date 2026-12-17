@@ -87,10 +87,17 @@ export async function dedos(pagina) {
   const espera = ms => new Promise(r => setTimeout(r, ms));
   return {
     // Mantener pulsado y arrastrar hasta otro punto
-    async arrastrar(desde, hasta, { pulsacion = 450, pasos = 10 } = {}) {
+    // («espera»: cuánto se queda el dedo quieto al final antes de levantarlo)
+    async arrastrar(desde, hasta, { pulsacion = 450, pasos = 10, espera: final = 120 } = {}) {
       await tocar("touchStart", [desde]); await espera(pulsacion);
       for (let i = 1; i <= pasos; i++) { await tocar("touchMove", [[desde[0] + (hasta[0] - desde[0]) * i / pasos, desde[1] + (hasta[1] - desde[1]) * i / pasos]]); await espera(25); }
-      await espera(120); await tocar("touchEnd", []); await espera(150);
+      await espera(final); await tocar("touchEnd", []); await espera(150);
+    },
+    // Deslizar sin esperar (un desplazamiento normal con el dedo)
+    async deslizar(desde, hasta, pasos = 8) {
+      await tocar("touchStart", [desde]);
+      for (let i = 1; i <= pasos; i++) { await tocar("touchMove", [[desde[0] + (hasta[0] - desde[0]) * i / pasos, desde[1] + (hasta[1] - desde[1]) * i / pasos]]); await espera(16); }
+      await tocar("touchEnd", []); await espera(600);
     },
     // Pellizcar: dos dedos que se separan (o se juntan) alrededor de un punto
     async pellizcar(centro, de, a, pasos = 8) {

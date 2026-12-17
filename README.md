@@ -66,11 +66,17 @@ hoy que dentro de un mes.
 - **Acciones rápidas**: clic derecho sobre una tarjeta (o mantenerla pulsada en el móvil) abre una hoja con
   «Mover a…» (cualquier lista del tablero), prioridad, fecha límite, abrir, archivar y eliminar.
 - **En el móvil**: se ve una lista cada vez, a pantalla completa, con **pestañas** arriba (título y número de
-  tarjetas) para saltar entre ellas o deslizando de lado. Cabecera en una línea y buscador tras la lupa.
+  tarjetas) para saltar entre ellas o **deslizando de lado en cualquier punto**, también sobre las tarjetas.
+  La página no se mueve: cada lista llega hasta la barra de abajo y **se desplaza por su cuenta**, y recuerda
+  por dónde ibas al cambiar de lista y volver. Cabecera en una línea y buscador tras la lupa.
   El botón **+** flotante añade una tarjeta a la lista que se ve. Gestos con una tarjeta: **mantenerla
-  pulsada** sin moverla abre sus acciones; mantenerla y **arrastrarla** la coloca en otro sitio (soltarla
-  sobre una pestaña la manda a esa lista, y quedarse encima un momento abre la lista para colocarla);
-  **deslizarla de lado** la pasa a la lista siguiente o a la anterior, con «Deshacer».
+  pulsada** sin moverla abre sus acciones; mantenerla y **arrastrarla** la coloca en otro sitio. Mientras se
+  arrastra, acercarla al borde de arriba o de abajo desplaza la lista (más deprisa cuanto más cerca);
+  **llevarla al borde izquierdo o derecho** y esperar un momento pasa a la lista de ese lado (el borde se
+  ilumina); soltarla sobre una pestaña la manda a esa lista, y quedarse encima un momento abre la lista para
+  colocarla.
+- **En una tableta** (o cualquier pantalla táctil ancha): deslizar de lado sobre las tarjetas desplaza las listas,
+  y al arrastrar una tarjeta cerca de los bordes, las listas y la página se desplazan solas.
 
 #### Mapas
 

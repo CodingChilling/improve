@@ -1298,10 +1298,17 @@ function renderBoards(){
   boardsView.classList.toggle("on-map",!!m);
   renderPicker();
   const lists=document.getElementById("bd-lists"), sx=lists?lists.scrollLeft:0;
+  if(lists) recordarAlturasListas(lists);
   bvBody.innerHTML=m?mapViewHTML(mid,m):b?boardHTML(curBoard,b):homeHTML();
-  const nl=document.getElementById("bd-lists");
-  if(nl){ if(esMovil()) irALista(bListaActiva[curBoard], false); else nl.scrollLeft=sx; }
+  boardsView.classList.toggle("en-tablero",!!b);
   boardsView.style.setProperty("--bv-top-alto", document.querySelector(".bv-top").offsetHeight+"px");
+  const nl=document.getElementById("bd-lists");
+  if(nl){
+    ajustarAltoListas();
+    // Cada lista conserva por dónde iba (en el móvil cada una se desplaza por su cuenta)
+    for(const n of nl.querySelectorAll(".bl[data-list]")) if(bListaY[n.dataset.list]) n.scrollTop=bListaY[n.dataset.list];
+    if(esMovil()) irALista(bListaActiva[curBoard], false); else nl.scrollLeft=sx;
+  }
   if(m) mountMap();
   placeMenus();
   if(cardOpen) renderCardDlg();
@@ -1324,6 +1331,21 @@ function placeMenus(){
 }
 window.addEventListener("resize",()=>{ if(!boardsView.hidden) placeMenus(); });
 movilMQ.addEventListener("change",()=>renderBoards());
+// En el móvil, la página no se desplaza dentro de un tablero: las listas ocupan el alto que queda hasta la barra
+// de abajo y cada una se desplaza por su cuenta. Así, al pasar a otra lista no se cae en una pantalla vacía.
+const bListaY={};
+function recordarAlturasListas(w){ for(const n of w.querySelectorAll(".bl[data-list]")) bListaY[n.dataset.list]=n.scrollTop; }
+function ajustarAltoListas(){
+  const w=document.getElementById("bd-lists"); if(!w) return;
+  if(!esMovil()){ w.style.height=""; return; }
+  const barra=document.getElementById("barra"), rb=barra&&barra.getBoundingClientRect();
+  const tapada=document.body.classList.contains("con-teclado");
+  const abajo=rb&&rb.height&&!tapada&&rb.top>innerHeight/2?rb.top:innerHeight;
+  const arriba=w.getBoundingClientRect().top+scrollY;
+  w.style.height=Math.max(200,Math.floor(abajo-arriba-6))+"px";
+}
+window.addEventListener("resize",()=>{ if(!boardsView.hidden) ajustarAltoListas(); });
+for(const ev of ["focusin","focusout"]) document.addEventListener(ev,()=>{ if(!boardsView.hidden) setTimeout(ajustarAltoListas,0); });
 // ---- Móvil: pestañas de listas, una lista por pantalla ----
 const hijosListas=w=>[...w.children].filter(n=>n.matches(".bl,.bl-add"));
 const idLista=n=>n.classList.contains("bl-add")?"+":n.dataset.list;
@@ -4242,76 +4264,41 @@ bvBody.addEventListener("pointerdown",e=>{
   if(bdrag.mouse) e.preventDefault();
   // Con el dedo, mantener pulsado «levanta» la tarjeta: si luego se mueve, se arrastra; si se suelta quieta,
   // se abre su hoja de acciones. Las listas y los tableros se arrastran directamente, como siempre.
-  else bdrag.timer=setTimeout(()=>{ const d=bdrag; if(!d || d.active || d.swipe) return;
+  // Si el dedo se mueve antes, es un desplazamiento normal (de arriba abajo, o de lado para cambiar de lista).
+  else bdrag.timer=setTimeout(()=>{ const d=bdrag; if(!d || d.active) return;
     if(d.kind==="card"){ d.listo=true; d.el.classList.add("bc-listo"); if(navigator.vibrate) navigator.vibrate(12); }
     else bStart(d.x0,d.y0); },300);
 });
 window.addEventListener("pointermove",e=>{
   if(!bdrag || e.pointerId!==bdrag.pid) return;
   const d=bdrag;
-  if(d.swipe){ swipeMove(e.clientX-d.x0); return; }
   if(!d.active){
     const dx=e.clientX-d.x0, dy=e.clientY-d.y0, moved=Math.hypot(dx,dy);
     if(d.mouse){ if(moved<5) return; bStart(e.clientX,e.clientY); }
     else if(d.listo){ if(moved<=8) return; d.el.classList.remove("bc-listo"); bStart(e.clientX,e.clientY); }
-    else {
-      // Deslizar de lado una tarjeta (antes de que se levante) la pasa a la lista de al lado
-      if(d.kind==="card" && esMovil() && Math.abs(dx)>12 && Math.abs(dx)>2*Math.abs(dy)){ clearTimeout(d.timer); swipeStart(); swipeMove(dx); return; }
-      if(moved>8){ clearTimeout(d.timer); bdrag=null; }
-      return;
-    }
+    else { if(moved>8){ clearTimeout(d.timer); bdrag=null; } return; }
   }
   bMove(e.clientX,e.clientY);
 });
 window.addEventListener("pointerup",e=>{
   if(!bdrag || e.pointerId!==bdrag.pid) return;
   const d=bdrag;
-  if(d.swipe){ swipeEnd(true); return; }
   if(d.listo && !d.active){ clearTimeout(d.timer); bdrag=null; d.el.classList.remove("bc-listo");
     bJustDragged=true; setTimeout(()=>{ bJustDragged=false; },400); abrirAcciones(d.id); return; }
   bEnd(true);
 });
 window.addEventListener("pointercancel",e=>{
   if(!bdrag || e.pointerId!==bdrag.pid) return;
-  if(bdrag.swipe){ swipeEnd(false); return; }
   if(bdrag.listo && !bdrag.active){ clearTimeout(bdrag.timer); bdrag.el.classList.remove("bc-listo"); bdrag=null; return; }
   bEnd(false);
 });
-document.addEventListener("touchmove",e=>{ if(bdrag && (bdrag.active||bdrag.swipe||bdrag.listo)) e.preventDefault(); },{passive:false});
+document.addEventListener("touchmove",e=>{ if(bdrag && (bdrag.active||bdrag.listo)) e.preventDefault(); },{passive:false});
 // El clic derecho sobre una tarjeta abre su hoja de acciones (con el dedo, el menú del sistema no sale)
 bvBody.addEventListener("contextmenu",e=>{
   const c=e.target.closest(".bc"); if(!c) return;
   e.preventDefault();
   if(!bdrag && !e.target.closest("input,textarea")) abrirAcciones(c.dataset.card);
 });
-
-// ---- Deslizar una tarjeta a la lista de al lado (móvil) ----
-function listaVecina(cid,paso){
-  const c=state.cards[cid], ls=boardLists(state.blists[c.list].board), i=ls.findIndex(([id])=>id===c.list);
-  const v=ls[i+paso]; return v?v[0]:null;
-}
-function swipeStart(){
-  const d=bdrag; d.swipe=true; d.dx=0;
-  d.sig=listaVecina(d.id,1); d.ant=listaVecina(d.id,-1);
-  d.el.classList.add("bc-desliza");
-}
-function swipeMove(dx){
-  const d=bdrag, dest=dx>0?d.sig:d.ant;
-  const lim=d.w*0.35, x=dest?dx:dx*0.25;          // sin lista a ese lado, se resiste
-  d.dx=x; d.el.style.transform=`translateX(${x}px)`;
-  d.el.dataset.hacia = dest ? (dx>0?`${state.blists[dest].title} →`:`← ${state.blists[dest].title}`) : "";
-  d.el.classList.toggle("bc-izq",dx<0);
-  d.el.style.setProperty("--avance", Math.min(1,Math.abs(x)/lim).toFixed(2));
-  d.el.classList.toggle("bc-basta", !!dest && Math.abs(x)>=lim);
-}
-function swipeEnd(soltar){
-  const d=bdrag; bdrag=null;
-  const dest=d.dx>0?d.sig:d.ant, basta=soltar && dest && Math.abs(d.dx)>=d.w*0.35;
-  bJustDragged=true; setTimeout(()=>{ bJustDragged=false; },400);
-  if(basta){ moverConAviso(d.id, dest, 0); return; }
-  d.el.style.transition="transform .2s ease"; d.el.style.transform="";
-  setTimeout(()=>{ if(d.el.isConnected){ d.el.classList.remove("bc-desliza","bc-izq","bc-basta"); d.el.style.transition=""; d.el.removeAttribute("data-hacia"); } },220);
-}
 
 // ---- Mover una tarjeta: a una lista y a un puesto (null = al final) ----
 function moverTarjeta(cid,lid,pos){
@@ -4381,7 +4368,10 @@ cacc.addEventListener("change",e=>{
 function bStart(x,y){
   const d=bdrag; d.active=true;
   const g=d.el.cloneNode(true); g.classList.add("bghost"); g.style.width=d.w+"px"; g.style.height=d.h+"px"; g.setAttribute("aria-hidden","true");
-  document.body.appendChild(g); d.ghost=g;
+  // La copia que sigue al dedo va en una capa fija que recorta: si sale por un borde, la página no se ensancha
+  const capa=document.createElement("div"); capa.className="bcapa"; capa.setAttribute("aria-hidden","true");
+  capa.style.setProperty("--bc", getComputedStyle(boardsView).getPropertyValue("--bc")||"var(--gold)");
+  capa.appendChild(g); document.body.appendChild(capa); d.ghost=g; d.capa=capa;
   d.ph=document.createElement(d.kind==="card"?"li":"div"); d.ph.className="bph bph-"+d.kind;
   d.ph.style.height=d.h+"px"; if(d.kind!=="card") d.ph.style.width=d.w+"px";
   d.el.after(d.ph); d.el.style.display="none";
@@ -4390,11 +4380,20 @@ function bStart(x,y){
   bMove(x,y);
 }
 function bMove(x,y){
-  const d=bdrag;
+  const d=bdrag; d.lx=x; d.ly=y;
   d.ghost.style.transform=`translate(${x-d.offX}px,${y-d.offY}px) rotate(${d.kind==="card"?2:1}deg)`;
+  bColocar(x,y);
+  if(!bAutoRAF) bAutoRAF=requestAnimationFrame(bAuto);
+}
+// Dónde caería lo que se arrastra si se soltara en (x, y): mueve el hueco que lo espera
+function bColocar(x,y){
+  const d=bdrag;
   document.querySelectorAll(".drop-over").forEach(n=>n.classList.remove("drop-over")); d.toCollapsed=null;
   if(d.kind==="card"){
-    const hit=document.elementFromPoint(x,y), list=hit&&hit.closest(".bl"), tab=hit&&hit.closest("[data-btab]");
+    const hit=document.elementFromPoint(x,y), tab=hit&&hit.closest("[data-btab]");
+    // En el móvil, con el dedo fuera de la lista (en el borde, o sobre la barra de abajo) cuenta la lista que se ve
+    let list=hit&&hit.closest(".bl");
+    if(!list && !tab && esMovil()) list=bvBody.querySelector(`.bl[data-list="${listaVisible()}"]`);
     // Sobre una pestaña: soltar la lleva al final de esa lista; quedarse encima un momento abre la lista
     const tabLid=tab&&tab.dataset.btab!=="+"?tab.dataset.btab:null;
     if(tabLid!==d.toTab){ clearTimeout(d.tabTimer); d.toTab=tabLid;
@@ -4420,14 +4419,61 @@ function bMove(x,y){
     }
     if(best){ if(best.after) best.n.after(d.ph); else best.n.before(d.ph); }
   }
-  const wrap=document.getElementById("bd-lists");
-  if(wrap && !esMovil()){ const r=wrap.getBoundingClientRect(); if(x<r.left+50) wrap.scrollLeft-=16; else if(x>r.right-50) wrap.scrollLeft+=16; }
-  if(y<60) window.scrollBy(0,-14); else if(y>window.innerHeight-60) window.scrollBy(0,14);
+}
+// Mientras se arrastra, cerca de un borde la vista se desplaza sola (también con el dedo quieto), más deprisa
+// cuanto más cerca. En el móvil, una tarjeta llevada al borde izquierdo o derecho pasa, tras un momento, a la
+// lista de ese lado; quedarse ahí sigue pasando listas.
+let bAutoRAF=0;
+const B_ZONA=56, B_BORDE=30, B_ESPERA=450;
+const bVelocidad=(dist,zona)=>Math.round(3+15*Math.min(1,Math.max(0,1-dist/zona))**2);
+function bAuto(){
+  bAutoRAF=0;
+  const d=bdrag; if(!d || !d.active) return;
+  const x=d.lx, y=d.ly, movil=esMovil(), w=document.getElementById("bd-lists");
+  let movido=false;
+  // Arriba y abajo: en el móvil, la lista que hay bajo el dedo; si no, la página
+  let caja=null, arriba, abajo;
+  if(movil && w && d.kind==="card"){
+    const hit=document.elementFromPoint(x,y);
+    caja=(hit&&hit.closest(".bl"))||w.querySelector(`.bl[data-list="${listaVisible()}"]`);
+  }
+  if(caja){ const r=caja.getBoundingClientRect(); arriba=r.top; abajo=r.bottom; }
+  else {
+    const top=document.querySelector(".bv-top"), barra=document.getElementById("barra"), rb=barra&&barra.getBoundingClientRect();
+    arriba=Math.max(0, top&&!boardsView.hidden?top.getBoundingClientRect().bottom:0);
+    abajo=rb&&rb.height&&rb.top>innerHeight/2?rb.top:innerHeight;
+  }
+  let dy=0;
+  if(y>=arriba-8 && y<arriba+B_ZONA) dy=-bVelocidad(y-arriba,B_ZONA);
+  else if(y>abajo-B_ZONA) dy=bVelocidad(abajo-y,B_ZONA);
+  if(dy){
+    if(caja){ const a=caja.scrollTop; caja.scrollTop+=dy; movido=caja.scrollTop!==a; }
+    else { const a=scrollY; scrollBy(0,dy); movido=scrollY!==a; }
+  }
+  if(w && !movil){
+    // A los lados (ordenador y tableta): las listas
+    const r=w.getBoundingClientRect(); let dx=0;
+    if(x<r.left+B_ZONA) dx=-bVelocidad(x-r.left,B_ZONA); else if(x>r.right-B_ZONA) dx=bVelocidad(r.right-x,B_ZONA);
+    if(dx){ const a=w.scrollLeft; w.scrollLeft+=dx; movido=movido||w.scrollLeft!==a; }
+  } else if(w && d.kind==="card"){
+    // Móvil: pasar a la lista de al lado desde el borde
+    const lado=x<B_BORDE?-1:x>innerWidth-B_BORDE?1:0;
+    const ls=hijosListas(w).filter(n=>n.matches(".bl")), i=ls.findIndex(n=>n.dataset.list===listaVisible());
+    const vecina=lado&&ls[i+lado];
+    if(lado!==d.borde){ d.borde=lado; d.bordeDesde=performance.now(); }
+    else if(vecina && performance.now()-d.bordeDesde>B_ESPERA){ irALista(vecina.dataset.list); d.bordeDesde=performance.now()+300; }
+    d.capa.classList.toggle("borde-izq", lado<0 && !!vecina);
+    d.capa.classList.toggle("borde-der", lado>0 && !!vecina);
+    if(w.scrollLeft!==d.sl){ d.sl=w.scrollLeft; movido=true; }
+  }
+  if(movido) bColocar(x,y);
+  bAutoRAF=requestAnimationFrame(bAuto);
 }
 function bEnd(drop){
   const d=bdrag; bdrag=null; clearTimeout(d.timer); clearTimeout(d.tabTimer);
+  cancelAnimationFrame(bAutoRAF); bAutoRAF=0;
   if(!d.active) return;
-  d.ghost.remove(); document.body.classList.remove("is-dragging");
+  d.capa.remove(); document.body.classList.remove("is-dragging");
   if(drop){
     if(d.kind==="card"){
       const c=state.cards[d.id], from=c.list;
