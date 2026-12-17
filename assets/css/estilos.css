@@ -2364,7 +2364,7 @@ dialog.tdlg::backdrop {
   gap: 6px;
   padding: 2px 2px 2px 4px;
   cursor: grab;
-  touch-action: pan-y;
+  touch-action: manipulation;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -2455,7 +2455,7 @@ dialog.tdlg::backdrop {
   border-radius: 10px;
   background: none;
   color: var(--ink);
-  touch-action: pan-y;
+  touch-action: manipulation;
 }
 .bl-expand:hover {
   background: var(--soft);
@@ -2483,7 +2483,7 @@ dialog.tdlg::backdrop {
   border-left: 4px solid var(--pc);
   border-radius: 10px;
   cursor: pointer;
-  touch-action: pan-y;
+  touch-action: manipulation; /* deslizar en cualquier dirección desplaza; mantener pulsado arrastra */
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -2560,8 +2560,39 @@ dialog.tdlg::backdrop {
   color: var(--active);
 }
 /* Arrastrar */
-.bghost {
+/* Capa fija que lleva la copia arrastrada: recorta lo que sale de la pantalla y marca los bordes
+   que, en el móvil, pasan la tarjeta a la lista de al lado */
+.bcapa {
   position: fixed;
+  inset: 0;
+  z-index: 1000;
+  overflow: hidden;
+  pointer-events: none;
+}
+.bcapa::before,
+.bcapa::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 44px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.bcapa::before {
+  left: 0;
+  background: linear-gradient(to right, color-mix(in srgb, var(--bc) 50%, transparent), transparent);
+}
+.bcapa::after {
+  right: 0;
+  background: linear-gradient(to left, color-mix(in srgb, var(--bc) 50%, transparent), transparent);
+}
+.bcapa.borde-izq::before,
+.bcapa.borde-der::after {
+  opacity: 1;
+}
+.bghost {
+  position: absolute;
   top: 0;
   left: 0;
   z-index: 1000;
@@ -8892,11 +8923,17 @@ html.bloqueada body > :not(#bloqueo) {
     transform: scale(1.06);
   }
 
-  /* Una lista por pantalla: se desliza de una en una */
+  /* Una lista por pantalla: se desliza de una en una. La página no se mueve: las listas llegan hasta la barra
+     de abajo (el alto exacto lo pone ascenso.js) y cada una se desplaza por su cuenta */
+  .boards.en-tablero {
+    padding-bottom: 0;
+  }
   .bd-lists {
+    align-items: stretch;
     gap: 14px;
-    min-height: calc(100dvh - 210px);
-    padding-bottom: 90px;
+    height: calc(100dvh - 190px - var(--barra));
+    min-height: 0;
+    padding-bottom: 0;
     scroll-snap-type: x mandatory;
     scroll-padding-left: 0;
     overscroll-behavior-x: contain;
@@ -8913,10 +8950,22 @@ html.bloqueada body > :not(#bloqueo) {
     scroll-snap-align: start;
     scroll-snap-stop: always;
   }
+  .bl,
+  .bl-add {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-width: thin;
+  }
   .bl {
     gap: 8px;
-    padding: 10px;
+    padding: 10px 10px 88px; /* abajo, sitio para el botón + */
     border-radius: 16px;
+  }
+  .bl > .bl-head,
+  .bl > .bl-cards,
+  .bl > .bl-new {
+    flex: none;
   }
   .bl-title {
     font-size: 1.02rem;
@@ -8949,30 +8998,6 @@ html.bloqueada body > :not(#bloqueo) {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Deslizar la tarjeta: detrás aparece a qué lista va */
-  .bc.bc-desliza {
-    z-index: 2;
-  }
-  .bc.bc-desliza::before {
-    content: attr(data-hacia);
-    position: absolute;
-    top: 50%;
-    right: calc(100% + 12px);
-    transform: translateY(-50%);
-    white-space: nowrap;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--muted);
-    opacity: var(--avance, 0);
-  }
-  .bc.bc-desliza.bc-izq::before {
-    right: auto;
-    left: calc(100% + 12px);
-  }
-  .bc.bc-basta::before {
-    color: var(--bc);
-  }
-
   /* Botón + flotante: añade una tarjeta a la lista que se está viendo */
   .bd-fab {
     position: fixed;

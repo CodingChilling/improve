@@ -1,10 +1,11 @@
-// Tableros en el móvil: pestañas de listas, una lista por pantalla, botón +, hoja de acciones y gestos.
+// Tableros en el móvil: pestañas de listas, una lista por pantalla, botón +, hoja de acciones, gestos y desplazamiento.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { servirApp, chromium, devices, abrirConDatos, dedos, centro, esperar } from "./util.mjs";
+import { servirApp, chromium, devices, abrirConDatos, dedos, centro, esperar, apiLocal } from "./util.mjs";
 
 const estado = p => p.evaluate(() => window.AscensoLocal.api("GET", "estado"));
 const activa = p => p.evaluate(() => document.querySelector('.bd-tab[aria-selected="true"]')?.dataset.btab);
+const moverA = (p, cid, lid) => p.evaluate(([cid, lid]) => { moverTarjeta(cid, lid, null); boardsChanged(); }, [cid, lid]);
 const desborde = p => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 test("móvil: un tablero se ve por listas con pestañas y se gestiona con el dedo", async () => {
@@ -60,20 +61,26 @@ test("móvil: un tablero se ve por listas con pestañas y se gestiona con el ded
     assert.ok(await p.locator(".bd-aviso", { hasText: "Hecho" }).isVisible(), "avisa de adónde ha ido");
     await esperar(p, () => document.querySelector('.bd-tab[aria-selected="true"]')?.dataset.btab === "l3", null, { que: "la vista sigue a la tarjeta" });
 
-    // ---- Deslizar una tarjeta a la derecha la pasa a la lista siguiente, y «Deshacer» la devuelve
+    // ---- Deslizar de lado sobre una tarjeta cambia de lista (y no mueve la tarjeta)
     await p.tap('[data-btab="l1"]'); await p.waitForTimeout(500);
     const caja = await p.locator('.bc[data-card="c2"]').boundingBox();
     const y = caja.y + caja.height / 2;
-    await g.arrastrar([caja.x + 20, y], [caja.x + caja.width * 0.85, y], { pulsacion: 30, pasos: 8 });
-    await esperar(p, () => window.AscensoLocal.api("GET", "estado").then(e => e.cards.c2.list === "l2"), null, { que: "deslizar la pasa a «En proceso»" });
-    await esperar(p, () => window.AscensoLocal.api("GET", "estado").then(e => e.cards.c2.order === 0), null, { que: "entra la primera de su nueva lista" });
-    await p.locator(".bd-aviso button", { hasText: "Deshacer" }).tap();
-    await esperar(p, () => window.AscensoLocal.api("GET", "estado").then(e => e.cards.c2.list === "l1"), null, { que: "«Deshacer» la devuelve" });
-    // Un deslizamiento corto no mueve nada
-    const caja2 = await p.locator('.bc[data-card="c2"]').boundingBox();
-    await g.arrastrar([caja2.x + 20, y], [caja2.x + 70, y], { pulsacion: 30, pasos: 4 });
-    await p.waitForTimeout(300);
+    await g.deslizar([caja.x + caja.width * 0.85, y], [caja.x + caja.width * 0.1, y]);
+    await esperar(p, () => document.querySelector('.bd-tab[aria-selected="true"]')?.dataset.btab === "l2", null, { que: "deslizar sobre una tarjeta pasa a «En proceso»" });
+    assert.equal((await estado(p)).cards.c2.list, "l1", "la tarjeta se queda en su lista");
+    await g.deslizar([caja.x + caja.width * 0.1, y], [caja.x + caja.width * 0.85, y]);
+    await esperar(p, () => document.querySelector('.bd-tab[aria-selected="true"]')?.dataset.btab === "l1", null, { que: "y de vuelta a «Por hacer»" });
     assert.equal((await estado(p)).cards.c2.list, "l1");
+
+    // ---- Llevar una tarjeta al borde derecho y esperar la pasa a la lista siguiente
+    const ancho = await p.evaluate(() => innerWidth);
+    const c3 = await centro(p.locator('.bc[data-card="c3"]'));
+    await g.arrastrar(c3, [ancho - 6, c3[1]], { pulsacion: 450, pasos: 6, espera: 1100 });
+    await esperar(p, () => window.AscensoLocal.api("GET", "estado").then(e => e.cards.c3.list === "l2"), null, { que: "soltar tras el borde la deja en «En proceso»" });
+    assert.equal(await p.evaluate(() => innerWidth), ancho, "la tarjeta arrastrada no ensancha la página");
+    assert.equal(await desborde(p), 0);
+    await moverA(p, "c3", "l1");
+    await p.tap('[data-btab="l1"]'); await p.waitForTimeout(500);
 
     // ---- Arrastrar una tarjeta y soltarla sobre una pestaña
     await g.arrastrar(await centro(p.locator('.bc[data-card="c2"]')), await centro(p.locator('[data-btab="l3"]')), { pulsacion: 450, pasos: 6 });
@@ -93,6 +100,66 @@ test("móvil: un tablero se ve por listas con pestañas y se gestiona con el ded
       assert.equal(await desborde(p), 0, `sin desborde a ${ancho} px`);
     }
     assert.deepEqual(errores, []);
+  } finally { await nav.close(); await app.cerrar(); }
+});
+
+test("móvil: cada lista se desplaza por su cuenta y, al arrastrar, la vista sigue al dedo", async () => {
+  const app = await servirApp(), nav = await chromium.launch();
+  try {
+    const { defaultBrowserType, ...perfil } = devices["iPhone 13"];
+    const { pagina: p } = await abrirConDatos(nav, app, perfil);
+    const errores = []; p.on("pageerror", e => errores.push(String(e)));
+    const est = await apiLocal(p, "GET", "estado");
+    for (let i = 0; i < 25; i++) est.cards["x" + i] = { ...est.cards.c1, title: "Tarjeta " + i, list: "l1", order: 10 + i };
+    await apiLocal(p, "POST", "importar", est); await p.reload(); await p.waitForTimeout(500);
+    const g = await dedos(p);
+    await p.evaluate(() => { showBoards(); setBoard("b1"); }); await p.waitForTimeout(300);
+    const arriba = lid => p.evaluate(lid => document.querySelector(`.bl[data-list="${lid}"]`).scrollTop, lid);
+    const paginaQuieta = () => p.evaluate(() => scrollY === 0 && document.documentElement.scrollHeight <= innerHeight + 1);
+
+    // ---- Las listas llegan hasta la barra de abajo y la página no se desplaza
+    assert.ok(await paginaQuieta(), "la página no se desplaza dentro de un tablero");
+    const hueco = await p.evaluate(() => document.getElementById("barra").getBoundingClientRect().top - document.getElementById("bd-lists").getBoundingClientRect().bottom);
+    assert.ok(hueco >= 0 && hueco < 20, "las listas acaban justo encima de la barra (" + hueco + " px)");
+
+    // ---- Deslizar hacia arriba desplaza la lista, no la página
+    const r = await p.locator('.bl[data-list="l1"]').boundingBox();
+    await g.deslizar([200, r.y + r.height - 40], [200, r.y + 60]);
+    const bajada = await arriba("l1");
+    assert.ok(bajada > 100, "la lista «Por hacer» baja (" + bajada + ")");
+    assert.ok(await paginaQuieta());
+
+    // ---- Otra lista se ve desde arriba; al volver, la primera sigue donde estaba (también tras repintar)
+    await p.tap('[data-btab="l2"]'); await p.waitForTimeout(600);
+    assert.equal(await arriba("l2"), 0);
+    assert.ok(await p.locator('.bc[data-card="c4"]').isVisible(), "la tarjeta de «En proceso» está a la vista");
+    await p.tap('[data-btab="l1"]'); await p.waitForTimeout(600);
+    assert.equal(await arriba("l1"), bajada);
+    await p.evaluate(() => renderBoards());
+    assert.equal(await arriba("l1"), bajada, "repintar no la devuelve arriba");
+    await p.evaluate(() => { document.querySelector('.bl[data-list="l1"]').scrollTop = 0; });
+
+    // ---- Con una tarjeta levantada y el dedo quieto abajo, la lista sigue bajando sola
+    const c1 = await centro(p.locator('.bc[data-card="c1"]'));
+    const fondo = await p.evaluate(() => document.querySelector('.bl[data-list="l1"]').getBoundingClientRect().bottom);
+    await g.arrastrar(c1, [c1[0], fondo - 8], { pulsacion: 450, pasos: 6, espera: 900 });
+    assert.ok(await arriba("l1") > 300, "la lista baja mientras el dedo espera en el borde");
+    await esperar(p, () => window.AscensoLocal.api("GET", "estado").then(e => e.cards.c1.order > 5), null, { que: "la tarjeta queda más abajo" });
+    assert.deepEqual(errores, []);
+  } finally { await nav.close(); await app.cerrar(); }
+});
+
+test("tableta: deslizar sobre las tarjetas desplaza las listas", async () => {
+  const app = await servirApp(), nav = await chromium.launch();
+  try {
+    const { defaultBrowserType, ...perfil } = devices["iPad Mini"];
+    const { pagina: p } = await abrirConDatos(nav, app, perfil);
+    const g = await dedos(p);
+    await p.evaluate(() => { showBoards(); setBoard("b1"); }); await p.waitForTimeout(300);
+    const caja = await p.locator('.bc[data-card="c2"]').boundingBox(), y = caja.y + caja.height / 2;
+    await g.deslizar([caja.x + caja.width * 0.9, y], [caja.x + 10, y]);
+    assert.ok(await p.evaluate(() => document.getElementById("bd-lists").scrollLeft) > 100, "las listas se desplazan de lado");
+    assert.equal((await estado(p)).cards.c2.list, "l1", "sin mover la tarjeta");
   } finally { await nav.close(); await app.cerrar(); }
 });
 
